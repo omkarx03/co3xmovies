@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CO3XMOVIES</title>
+  <meta name="description" content="CO3XMOVIES — Fast, worldwide movie &amp; web series streaming and offline download application powered by HDHub4u.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Outfit:wght@600;700;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <!-- Sticky Glassmorphic Navigation Header -->
+  <header class="navbar" id="navbar">
+    <div class="nav-inner">
+      <!-- CO3XHDMOVIES Brand Logo -->
+      <a href="#home" class="brand-logo" id="logo-link" aria-label="CO3XMOVIES Home">
+        <svg class="brand-play-icon" viewBox="0 0 44 40" width="32" height="29" aria-hidden="true">
+          <defs>
+            <linearGradient id="co3xGold" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#FFE042" />
+              <stop offset="100%" stop-color="#F59E0B" />
+            </linearGradient>
+          </defs>
+          <path d="M9 7.5C9 5.3 11.4 4 13.3 5.1L32.8 17.6C34.5 18.7 34.5 21.3 32.8 22.4L13.3 34.9C11.4 36 9 34.7 9 32.5V7.5Z" fill="url(#co3xGold)" />
+          <path d="M12 2.2C25.5 2.5 39.5 10.5 39.5 20C39.5 29.5 25.5 37.5 12 37.8C23.5 35.2 35.8 28.4 35.8 20C35.8 11.6 23.5 4.8 12 2.2Z" fill="url(#co3xGold)" />
+        </svg>
+        <span class="brand-wordmark">
+          <span class="brand-co3">CO3</span><span class="brand-x">X</span>
+          <span class="brand-hd">HD</span>
+          <span class="brand-movies">MOVIES</span>
+        </span>
+      </a>
+
+      <!-- Primary Navigation Buttons -->
+      <nav class="nav-links" id="nav-links" aria-label="Main Navigation">
+        <button type="button" class="nav-btn active" data-page="home">Home</button>
+        <button type="button" class="nav-btn" data-page="movies">Movies</button>
+        <button type="button" class="nav-btn" data-page="series">Web Series</button>
+        <button type="button" class="nav-btn" data-page="downloads">
+          Downloads
+          <span class="nav-count-badge" id="nav-dl-badge" hidden>0</span>
+        </button>
+        <button type="button" class="nav-btn" data-page="watchlist">
+          Watchlist
+          <span class="nav-count-badge nav-count-muted" id="nav-wl-badge" hidden>0</span>
+        </button>
+      </nav>
+
+      <!-- Search Bar & HDHub4u Server Status -->
+      <div class="nav-right">
+        <div class="search-wrap" id="search-wrap">
+          <form class="search-form" id="search-form" role="search" autocomplete="off">
+            <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input
+              type="search"
+              id="search-input"
+              class="search-input"
+              placeholder="Search global movies, series... ( / )"
+              aria-label="Search worldwide movies and web series"
+            >
+            <button type="button" class="search-clear-btn" id="search-clear-btn" aria-label="Clear search" hidden>&times;</button>
+          </form>
+          <!-- Instant Quick Search Dropdown -->
+          <div class="search-quick-dropdown" id="search-quick-dropdown" hidden></div>
+        </div>
+
+        <div class="server-pill" id="live-status-pill" title="HDHub4u Direct Server Status">
+          <span class="node-status-dot" id="live-status-dot"></span>
+          <span class="server-pill-label">HDHub4u</span>
+        </div>
+
+        <button type="button" class="mobile-menu-btn" id="mobile-menu-btn" aria-label="Toggle Menu" aria-expanded="false">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <line x1="3" y1="6" x2="21" y2="6"></line>
+            <line x1="3" y1="12" x2="21" y2="12"></line>
+            <line x1="3" y1="18" x2="21" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="main-wrap" id="main-wrap">
+
+    <!-- ============================================================
+         VIEW 1: HOME
+         ============================================================ -->
+    <section class="page-view active" id="view-home" aria-label="Homepage">
+      <!-- Featured Spotlight Split-Frame Carousel -->
+      <div class="hero-spotlight" id="hero-spotlight" hidden>
+        <div class="hero-bg" id="hero-bg"></div>
+        <div class="hero-scrim"></div>
+
+        <div class="hero-grid">
+          <div class="hero-inner">
+            <div class="hero-tags" id="hero-tags"></div>
+            <h1 class="hero-title" id="hero-title"></h1>
+            <div class="hero-meta" id="hero-meta"></div>
+            <p class="hero-desc" id="hero-desc"></p>
+            <div class="hero-actions">
+              <button type="button" class="btn btn-red btn-lg" id="hero-watch-btn">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+                Watch Now
+              </button>
+              <button type="button" class="btn btn-yellow-outline btn-lg" id="hero-details-btn">View Details</button>
+              <button type="button" class="btn btn-dark btn-lg" id="hero-watchlist-btn">+ Watchlist</button>
+            </div>
+          </div>
+
+          <div class="hero-poster-frame">
+            <img id="hero-poster-img" class="hero-poster-img" alt="" decoding="async">
+          </div>
+        </div>
+
+        <div class="hero-nav-controls" id="hero-nav-controls" hidden>
+          <button type="button" class="hero-arrow-btn" id="hero-prev-btn" aria-label="Previous featured movie">‹</button>
+          <div class="hero-dots" id="hero-dots"></div>
+          <button type="button" class="hero-arrow-btn" id="hero-next-btn" aria-label="Next featured movie">›</button>
+        </div>
+      </div>
+
+      <!-- 1. Featured Movies -->
+      <section class="home-section" id="section-featured">
+        <div class="section-header">
+          <div class="section-title-wrap">
+            <span class="section-accent-bar"></span>
+            <h2 class="section-title">Featured Movies</h2>
+          </div>
+          <div class="section-controls">
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-featured" data-dir="-1" aria-label="Scroll Featured left">‹</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-featured" data-dir="1" aria-label="Scroll Featured right">›</button>
+            <button type="button" class="section-more-btn" data-nav="movies" data-cat="featured">See All →</button>
+          </div>
+        </div>
+        <div class="poster-row" id="row-featured"></div>
+      </section>
+
+      <!-- 2. Trending Movies -->
+      <section class="home-section" id="section-trending">
+        <div class="section-header">
+          <div class="section-title-wrap">
+            <span class="section-accent-bar"></span>
+            <h2 class="section-title">Trending Movies</h2>
+          </div>
+          <div class="section-controls">
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-trending" data-dir="-1" aria-label="Scroll Trending left">‹</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-trending" data-dir="1" aria-label="Scroll Trending right">›</button>
+            <button type="button" class="section-more-btn" data-nav="movies" data-cat="trending">See All →</button>
+          </div>
+        </div>
+        <div class="poster-row" id="row-trending"></div>
+      </section>
+
+      <!-- 3. Latest Movies -->
+      <section class="home-section" id="section-latest">
+        <div class="section-header">
+          <div class="section-title-wrap">
+            <span class="section-accent-bar"></span>
+            <h2 class="section-title">Latest Movies</h2>
+          </div>
+          <div class="section-controls">
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-latest" data-dir="-1" aria-label="Scroll Latest left">‹</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-latest" data-dir="1" aria-label="Scroll Latest right">›</button>
+            <button type="button" class="section-more-btn" data-nav="movies" data-cat="all">See All →</button>
+          </div>
+        </div>
+        <div class="poster-row" id="row-latest"></div>
+      </section>
+
+      <!-- 4. Popular Movies -->
+      <section class="home-section" id="section-popular">
+        <div class="section-header">
+          <div class="section-title-wrap">
+            <span class="section-accent-bar"></span>
+            <h2 class="section-title">Popular Movies</h2>
+          </div>
+          <div class="section-controls">
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-popular" data-dir="-1" aria-label="Scroll Popular left">‹</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-popular" data-dir="1" aria-label="Scroll Popular right">›</button>
+            <button type="button" class="section-more-btn" data-nav="movies" data-cat="top_rated">See All →</button>
+          </div>
+        </div>
+        <div class="poster-row" id="row-popular"></div>
+      </section>
+
+      <!-- 5. Recommended Movies -->
+      <section class="home-section" id="section-recommended">
+        <div class="section-header">
+          <div class="section-title-wrap">
+            <span class="section-accent-bar"></span>
+            <h2 class="section-title">Recommended Movies</h2>
+          </div>
+          <div class="section-controls">
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-recommended" data-dir="-1" aria-label="Scroll Recommended left">‹</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-recommended" data-dir="1" aria-label="Scroll Recommended right">›</button>
+            <button type="button" class="section-more-btn" data-nav="movies" data-cat="hollywood">See All →</button>
+          </div>
+        </div>
+        <div class="poster-row" id="row-recommended"></div>
+      </section>
+
+      <!-- 6. World Cinema & Global OTT Explorer -->
+      <section class="home-section" id="section-worldwide">
+        <div class="section-header">
+          <div class="section-title-wrap">
+            <span class="section-accent-bar"></span>
+            <h2 class="section-title">Worldwide Cinema &amp; Global Shows</h2>
+          </div>
+          <div class="section-controls">
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-worldwide" data-dir="-1" aria-label="Scroll Worldwide left">‹</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-worldwide" data-dir="1" aria-label="Scroll Worldwide right">›</button>
+            <button type="button" class="section-more-btn" id="worldwide-see-all-btn" data-nav="movies" data-cat="worldwide">See All →</button>
+          </div>
+        </div>
+        <div class="filter-bar filter-bar-compact" id="home-worldwide-tabs">
+          <button type="button" class="filter-pill active" data-world-cat="worldwide">All Worldwide</button>
+          <button type="button" class="filter-pill" data-world-cat="hollywood">Hollywood</button>
+          <button type="button" class="filter-pill" data-world-cat="bollywood">Bollywood</button>
+          <button type="button" class="filter-pill" data-world-cat="south">South Indian</button>
+          <button type="button" class="filter-pill" data-world-cat="korean">Korean</button>
+          <button type="button" class="filter-pill" data-world-cat="anime">Anime &amp; Animated</button>
+          <button type="button" class="filter-pill" data-world-cat="spanish">Spanish</button>
+          <button type="button" class="filter-pill" data-world-cat="punjabi">Punjabi</button>
+          <button type="button" class="filter-pill" data-world-cat="netflix">Netflix</button>
+          <button type="button" class="filter-pill" data-world-cat="amazon-prime">Prime Video</button>
+          <button type="button" class="filter-pill" data-world-cat="dual-audio">Dual Audio</button>
+        </div>
+        <div class="poster-row" id="row-worldwide"></div>
+      </section>
+    </section>
+
+    <!-- ============================================================
+         VIEW 2: MOVIES CATALOG (WORLDWIDE REGIONS, LANGUAGES & GENRES)
+         ============================================================ -->
+    <section class="page-view" id="view-movies" aria-label="Movies Catalog">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title" id="movies-title">Worldwide Movies</h1>
+          <p class="page-subtitle" id="movies-subtitle">Explore global releases directly from the HDHub4u server</p>
+        </div>
+        <span class="page-count-pill" id="movies-count-badge" hidden>0 titles</span>
+      </div>
+
+      <div class="filter-stack">
+        <div class="filter-bar filter-scroll" id="movies-filter-bar" aria-label="Region, Language, and Genre Filters">
+          <button type="button" class="filter-pill active" data-cat="all">All Releases</button>
+          <button type="button" class="filter-pill" data-cat="worldwide">Worldwide Mix</button>
+          <button type="button" class="filter-pill" data-cat="hollywood">Hollywood</button>
+          <button type="button" class="filter-pill" data-cat="bollywood">Bollywood</button>
+          <button type="button" class="filter-pill" data-cat="south">South Indian</button>
+          <button type="button" class="filter-pill" data-cat="dual-audio">Dual Audio</button>
+          <button type="button" class="filter-pill" data-cat="hindi-dubbed">Hindi Dubbed</button>
+          <button type="button" class="filter-pill" data-cat="korean">Korean</button>
+          <button type="button" class="filter-pill" data-cat="japanese">Japanese</button>
+          <button type="button" class="filter-pill" data-cat="spanish">Spanish</button>
+          <button type="button" class="filter-pill" data-cat="french">French</button>
+          <button type="button" class="filter-pill" data-cat="punjabi">Punjabi</button>
+          <button type="button" class="filter-pill" data-cat="anime">Anime</button>
+          <button type="button" class="filter-pill" data-cat="netflix">Netflix</button>
+          <button type="button" class="filter-pill" data-cat="amazon-prime">Prime Video</button>
+          <button type="button" class="filter-pill" data-cat="4k">4K / WEB-DL</button>
+          <button type="button" class="filter-pill" data-cat="action">Action</button>
+          <button type="button" class="filter-pill" data-cat="thriller">Thriller</button>
+          <button type="button" class="filter-pill" data-cat="comedy">Comedy</button>
+          <button type="button" class="filter-pill" data-cat="sci-fi">Sci-Fi</button>
+          <button type="button" class="filter-pill" data-cat="horror">Horror</button>
+          <button type="button" class="filter-pill" data-cat="drama">Drama</button>
+          <button type="button" class="filter-pill" data-cat="crime">Crime</button>
+          <button type="button" class="filter-pill" data-cat="romance">Romance</button>
+        </div>
+      </div>
+
+      <div class="poster-grid" id="grid-movies"></div>
+      <div class="empty-state" id="movies-empty" hidden>
+        <p class="empty-title">No movies available right now.</p>
+        <p class="empty-text">Could not load movies from the HDHub4u server. Please try again.</p>
+        <button type="button" class="btn btn-yellow-outline" id="movies-retry-btn">Retry</button>
+      </div>
+      <div class="load-more-wrap" id="movies-load-more-wrap" hidden>
+        <button type="button" class="btn btn-dark btn-lg" id="movies-load-more-btn">Load More Titles</button>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         VIEW 3: WEB SERIES CATALOG (WORLDWIDE SHOWS & OTT SERIES)
+         ============================================================ -->
+    <section class="page-view" id="view-series" aria-label="Web Series Catalog">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Web Series &amp; Global Shows</h1>
+          <p class="page-subtitle">Stream complete worldwide seasons and episodes directly on CO3XMOVIES</p>
+        </div>
+        <span class="page-count-pill" id="series-count-badge" hidden>0 shows</span>
+      </div>
+
+      <div class="filter-bar filter-scroll" id="series-filter-bar" aria-label="Web Series Categories">
+        <button type="button" class="filter-pill active" data-cat="web-series">All Web Series</button>
+        <button type="button" class="filter-pill" data-cat="shows">TV Shows</button>
+        <button type="button" class="filter-pill" data-cat="netflix-series">Netflix Series</button>
+        <button type="button" class="filter-pill" data-cat="prime-series">Prime Video Series</button>
+        <button type="button" class="filter-pill" data-cat="kdrama">K-Drama</button>
+        <button type="button" class="filter-pill" data-cat="anime-series">Anime Series</button>
+        <button type="button" class="filter-pill" data-cat="english-series">English Series</button>
+        <button type="button" class="filter-pill" data-cat="hindi-series">Hindi Series</button>
+      </div>
+
+      <div class="poster-grid" id="grid-series"></div>
+      <div class="empty-state" id="series-empty" hidden>
+        <p class="empty-title">No web series found.</p>
+        <p class="empty-text">Unable to load web series from HDHub4u right now.</p>
+        <button type="button" class="btn btn-yellow-outline" id="series-retry-btn">Retry</button>
+      </div>
+      <div class="load-more-wrap" id="series-load-more-wrap" hidden>
+        <button type="button" class="btn btn-dark btn-lg" id="series-load-more-btn">Load More Series</button>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         VIEW 4: SEARCH RESULTS
+         ============================================================ -->
+    <section class="page-view" id="view-search" aria-label="Search Results">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title" id="search-results-title">Search Results</h1>
+          <p class="page-subtitle" id="search-results-subtitle"></p>
+        </div>
+        <div class="search-status-inline" id="search-loading" hidden>
+          <span class="spinner-sm"></span>
+          <span>Searching HDHub4u...</span>
+        </div>
+      </div>
+
+      <div class="poster-grid" id="grid-search"></div>
+
+      <div class="empty-state" id="search-empty" hidden>
+        <p class="empty-title" id="search-empty-title">No matching movies found</p>
+        <p class="empty-text" id="search-empty-text">Try searching with a different title or keyword.</p>
+        <div class="empty-actions">
+          <button type="button" class="btn btn-yellow-outline" id="search-retry-btn" hidden>Retry Search</button>
+          <button type="button" class="btn btn-dark" data-nav="home">Back to Home</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         VIEW 5: MOVIE DETAILS
+         ============================================================ -->
+    <section class="page-view" id="view-details" aria-label="Movie Details">
+      <div class="detail-top-nav">
+        <button type="button" class="btn btn-dark btn-sm" id="detail-back-btn">← Back</button>
+        <span class="detail-source-tag">
+          <span class="detail-source-dot"></span>
+          HDHub4u Direct Server
+        </span>
+      </div>
+
+      <!-- Loading Skeleton for Details -->
+      <div class="detail-skeleton" id="detail-skeleton" hidden>
+        <div class="skeleton-poster"></div>
+        <div class="skeleton-lines">
+          <div class="skeleton-bar w-60"></div>
+          <div class="skeleton-bar w-40"></div>
+          <div class="skeleton-bar w-90"></div>
+          <div class="skeleton-bar w-80"></div>
+          <div class="skeleton-bar w-50"></div>
+        </div>
+      </div>
+
+      <!-- Error State for Details -->
+      <div class="empty-state" id="detail-error" hidden>
+        <p class="empty-title">Unable to load movie details</p>
+        <p class="empty-text" id="detail-error-msg">The HDHub4u scraper could not retrieve details for this title.</p>
+        <div class="empty-actions">
+          <button type="button" class="btn btn-yellow-outline" id="detail-retry-btn">Retry</button>
+          <button type="button" class="btn btn-dark" id="detail-error-back-btn">Go Back</button>
+        </div>
+      </div>
+
+      <!-- Details Content -->
+      <div class="detail-content" id="detail-content" hidden>
+        <div class="detail-hero">
+          <div class="detail-hero-bg" id="detail-hero-bg"></div>
+          <div class="detail-hero-scrim"></div>
+
+          <div class="detail-hero-layout">
+            <div class="detail-poster-wrap">
+              <img id="detail-poster" class="detail-poster" alt="" decoding="async">
+            </div>
+
+            <div class="detail-info">
+              <h1 class="detail-title" id="detail-title"></h1>
+              <p class="detail-full-title" id="detail-full-title" hidden></p>
+
+              <div class="detail-specs">
+                <div class="spec-item">
+                  <span class="spec-label">Release Year</span>
+                  <span class="spec-value" id="detail-year">—</span>
+                </div>
+                <div class="spec-item">
+                  <span class="spec-label">Rating</span>
+                  <span class="spec-value spec-rating" id="detail-rating">—</span>
+                </div>
+                <div class="spec-item">
+                  <span class="spec-label">Language</span>
+                  <span class="spec-value" id="detail-language">—</span>
+                </div>
+                <div class="spec-item">
+                  <span class="spec-label">Genre</span>
+                  <span class="spec-value" id="detail-genre">—</span>
+                </div>
+                <div class="spec-item">
+                  <span class="spec-label">Available Quality</span>
+                  <span class="spec-value" id="detail-quality">—</span>
+                </div>
+              </div>
+
+              <div class="detail-description-wrap">
+                <h2 class="detail-section-label">Storyline</h2>
+                <p class="detail-description" id="detail-description"></p>
+              </div>
+
+              <div class="detail-actions">
+                <button type="button" class="btn btn-red btn-lg" id="detail-watch-btn">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+                  Watch Now
+                </button>
+                <button type="button" class="btn btn-yellow btn-lg" id="detail-download-btn">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  Download
+                </button>
+                <button type="button" class="btn btn-dark btn-lg" id="detail-watchlist-btn">+ Add to Watchlist</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Episodes Grid for Web Series (Clean single stream per episode; never multi-server clutter) -->
+        <div class="detail-sources" id="detail-sources" hidden>
+          <h2 class="detail-section-label" id="detail-sources-title">Episodes</h2>
+          <div class="source-list" id="detail-sources-list"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================
+         VIEW 6: DEDICATED DOWNLOADS PAGE & DASHBOARD
+         ============================================================ -->
+    <section class="page-view" id="view-downloads" aria-label="Downloads Manager">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Downloads</h1>
+          <p class="page-subtitle" id="downloads-storage-info">Offline private browser storage</p>
+        </div>
+        <div class="page-header-actions">
+          <button type="button" class="btn btn-dark btn-sm" id="downloads-clear-btn">Clear Completed</button>
+        </div>
+      </div>
+
+      <!-- Downloads Dashboard Summary -->
+      <div class="dl-dashboard" role="tablist" aria-label="Download status filter">
+        <button type="button" class="dl-stat-card active" data-dl-filter="all">
+          <span class="dl-stat-count" id="stat-all">0</span>
+          <span class="dl-stat-label">All</span>
+        </button>
+        <button type="button" class="dl-stat-card" data-dl-filter="downloading">
+          <span class="dl-stat-count text-yellow" id="stat-downloading">0</span>
+          <span class="dl-stat-label">Downloading</span>
+        </button>
+        <button type="button" class="dl-stat-card" data-dl-filter="paused">
+          <span class="dl-stat-count text-muted" id="stat-paused">0</span>
+          <span class="dl-stat-label">Paused</span>
+        </button>
+        <button type="button" class="dl-stat-card" data-dl-filter="completed">
+          <span class="dl-stat-count text-green" id="stat-completed">0</span>
+          <span class="dl-stat-label">Completed</span>
+        </button>
+        <button type="button" class="dl-stat-card" data-dl-filter="failed">
+          <span class="dl-stat-count text-red" id="stat-failed">0</span>
+          <span class="dl-stat-label">Failed</span>
+        </button>
+      </div>
+
+      <!-- Download Items List -->
+      <div class="dl-list" id="downloads-list"></div>
+
+      <!-- Empty Downloads State -->
+      <div class="empty-state" id="downloads-empty" hidden>
+        <p class="empty-title">No downloads in this view</p>
+        <p class="empty-text">Select any movie or episode and click Download to save it for offline playback.</p>
+        <button type="button" class="btn btn-yellow-outline" data-nav="home">Browse Movies</button>
+      </div>
+
+      <!-- Browser Storage Capability & Limitation Note -->
+      <aside class="storage-note" id="storage-note">
+        <strong>Private Offline Storage:</strong> Downloads are saved inside your browser's origin-private <code>IndexedDB</code> storage so completed titles play offline inside CO3XMOVIES. Browser limitations apply: storage depends on your browser's origin quota, is cleared if site data is wiped or in Private/Incognito mode, and requires streams delivered via the local HDHub4u proxy.
+      </aside>
+    </section>
+
+    <!-- ============================================================
+         VIEW 7: WATCHLIST
+         ============================================================ -->
+    <section class="page-view" id="view-watchlist" aria-label="Watchlist">
+      <div class="page-header">
+        <div>
+          <h1 class="page-title">Watchlist</h1>
+          <p class="page-subtitle" id="watchlist-subtitle">Your saved movies and web series</p>
+        </div>
+        <button type="button" class="btn btn-dark btn-sm" id="watchlist-clear-btn" hidden>Clear All</button>
+      </div>
+
+      <div class="poster-grid" id="grid-watchlist"></div>
+
+      <div class="empty-state" id="watchlist-empty" hidden>
+        <p class="empty-title">Your watchlist is empty</p>
+        <p class="empty-text">Save movies or web series from any page to keep them ready here.</p>
+        <button type="button" class="btn btn-yellow-outline" data-nav="home">Explore Movies</button>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- ============================================================
+       BUILT-IN HTML5 VIDEO PLAYER MODAL (SINGLE HDHUB4U SERVER)
+       ============================================================ -->
+  <div class="player-modal is-controls-visible" id="player-modal" role="dialog" aria-modal="true" aria-label="Video Player" hidden>
+    <div class="player-stage" id="player-stage">
+      <video id="video-player" playsinline crossorigin="anonymous">
+        <track id="player-vtt-track" kind="subtitles" srclang="en" label="English" default>
+      </video>
+
+      <!-- Floating Top Overlay Bar -->
+      <div class="player-header">
+        <div class="player-title-wrap">
+          <span class="player-title" id="player-title">Now Playing</span>
+          <span class="player-badge" id="player-quality-badge">HD</span>
+          <span class="player-server-tag" id="player-server-tag">HDHub4u Direct</span>
+        </div>
+        <div class="player-header-actions">
+          <!-- Shown ONLY for multi-episode Web Series -->
+          <select id="player-episode-select" class="player-select" aria-label="Select Episode" hidden></select>
+          <button type="button" class="player-icon-btn" id="player-close-btn" aria-label="Close Player">&times;</button>
+        </div>
+      </div>
+
+      <!-- Big Center Play Trigger -->
+      <button type="button" class="player-center-play" id="player-center-play" aria-label="Play Video" hidden>
+        <svg width="36" height="36" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+      </button>
+
+      <!-- Loading Indicator -->
+      <div class="player-overlay" id="player-loading" hidden>
+        <div class="spinner-lg"></div>
+        <p id="player-loading-text">Connecting to HDHub4u server...</p>
+      </div>
+
+      <!-- Error State -->
+      <div class="player-overlay" id="player-error" hidden>
+        <p class="player-error-title" id="player-error-text">Unable to play this stream.</p>
+        <div class="player-error-actions">
+          <button type="button" class="btn btn-red btn-sm" id="player-retry-btn">Retry</button>
+          <button type="button" class="btn btn-dark btn-sm" id="player-close-err-btn">Close</button>
+        </div>
+      </div>
+
+      <!-- Floating Bottom Overlay Controls -->
+      <div class="player-controls">
+        <div class="player-seek-row">
+          <span class="player-time" id="player-time-cur">0:00</span>
+          <div class="player-seek-wrap">
+            <div class="player-buffer-fill" id="player-buffer-fill"></div>
+            <input type="range" id="player-seek" class="player-seek" min="0" max="100" step="0.1" value="0" aria-label="Seek video">
+          </div>
+          <span class="player-time" id="player-time-dur">0:00</span>
+        </div>
+
+        <div class="player-bar">
+          <div class="player-bar-left">
+            <button type="button" class="player-ctrl-btn" id="player-play-btn" title="Play/Pause (Space)" aria-label="Play or Pause">
+              <svg id="player-play-icon" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+            </button>
+            <button type="button" class="player-ctrl-btn player-skip-btn" id="player-back10-btn" title="Rewind 10s">-10s</button>
+            <button type="button" class="player-ctrl-btn player-skip-btn" id="player-fwd10-btn" title="Forward 10s">+10s</button>
+
+            <button type="button" class="player-ctrl-btn" id="player-mute-btn" title="Mute (M)" aria-label="Mute or Unmute">
+              <svg id="player-vol-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+              </svg>
+            </button>
+            <input type="range" id="player-vol" class="player-vol" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+          </div>
+
+          <div class="player-bar-right">
+            <select id="player-quality-select" class="player-select" aria-label="Video Quality" hidden>
+              <option value="-1">Quality: Auto</option>
+            </select>
+
+            <select id="player-audio-select" class="player-select" aria-label="Audio Track" hidden></select>
+
+            <select id="player-sub-select" class="player-select" aria-label="Subtitles">
+              <option value="off">CC: Off</option>
+              <option value="en">CC: English</option>
+              <option value="custom">Load .vtt/.srt...</option>
+            </select>
+            <input type="file" id="player-sub-file" accept=".vtt,.srt" hidden>
+
+            <select id="player-speed-select" class="player-select" aria-label="Playback Speed">
+              <option value="0.5">0.5x</option>
+              <option value="0.75">0.75x</option>
+              <option value="1" selected>1.0x</option>
+              <option value="1.25">1.25x</option>
+              <option value="1.5">1.5x</option>
+              <option value="2">2.0x</option>
+            </select>
+
+            <button type="button" class="player-ctrl-btn" id="player-fullscreen-btn" title="Fullscreen (F)" aria-label="Toggle Fullscreen">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Quality Picker Modal for Stream Downloads -->
+  <div class="modal-backdrop" id="download-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="dl-modal-title">
+      <div class="modal-head">
+        <h3 id="dl-modal-title">Select Download Quality</h3>
+        <button type="button" class="modal-close" id="dl-modal-close" aria-label="Close">&times;</button>
+      </div>
+      <p class="modal-sub" id="dl-modal-sub">Choose a quality from the HDHub4u stream to save offline:</p>
+      <div class="modal-options" id="dl-modal-options"></div>
+    </div>
+  </div>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Mobile Navigation">
+    <button type="button" class="bottom-btn active" data-page="home">Home</button>
+    <button type="button" class="bottom-btn" data-page="movies">Movies</button>
+    <button type="button" class="bottom-btn" data-page="series">Series</button>
+    <button type="button" class="bottom-btn" data-page="downloads">Downloads</button>
+    <button type="button" class="bottom-btn" data-page="watchlist">Watchlist</button>
+  </nav>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.8/dist/hls.min.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+
+</html>

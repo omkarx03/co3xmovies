@@ -1,0 +1,3292 @@
+/**
+ * CO3XMOVIES (CO3XHDMOVIES) — Lightweight Frontend Application
+ * Connects directly to the existing HDForu backend & scraper APIs.
+ * Zero fake movie data • Built-in HTML5/HLS player • IndexedDB offline downloads
+ */
+
+(() => {
+  'use strict';
+
+  const API_BASE =
+    window.location.protocol === 'file:' ||
+    (window.location.port && !['3000', '8085'].includes(window.location.port))
+      ? 'http://127.0.0.1:3000'
+      : '';
+  const WATCHLIST_KEY = 'co3x_watchlist_v1';
+  const VOLUME_KEY = 'co3x_player_volume';
+
+  // Inline SVG placeholder for missing/broken posters (zero external requests)
+  const POSTER_FALLBACK =
+    'data:image/svg+xml;charset=utf-8,' +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 450">' +
+        '<rect width="300" height="450" fill="#141005"/>' +
+        '<rect x="12" y="12" width="276" height="426" rx="10" fill="none" stroke="#facc15" stroke-opacity="0.25"/>' +
+        '<text x="150" y="218" text-anchor="middle" fill="#facc15" font-family="system-ui,sans-serif" font-weight="800" font-size="24">CO3X</text>' +
+        '<text x="150" y="246" text-anchor="middle" fill="#9ca3af" font-family="system-ui,sans-serif" font-size="13">NO POSTER</text>' +
+      '</svg>'
+    );
+
+  // ========================================================================
+  // DOM & UTILITY HELPERS
+  // ========================================================================
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => document.querySelectorAll(sel);
+
+  function escapeHtml(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes);
+    if (!n || n <= 0 || !Number.isFinite(n)) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024)));
+    return `${(n / Math.pow(1024, i)).toFixed(i >= 2 ? 2 : 0)} ${units[i]}`;
+  }
+
+  function formatSpeed(bps) {
+    if (!bps || bps <= 0 || !Number.isFinite(bps)) return '0 KB/s';
+    return `${formatBytes(bps)}/s`;
+  }
+
+  function formatTime(secs) {
+    if (!Number.isFinite(secs) || secs < 0) return '0:00';
+    const total = Math.floor(secs);
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    const ss = s < 10 ? `0${s}` : String(s);
+    if (h > 0) {
+      return `${h}:${m < 10 ? '0' + m : m}:${ss}`;
+    }
+    return `${m}:${ss}`;
+  }
+
+  function showToast(message) {
+    const container = $('#toast-container');
+    if (!container) return;
+    const toast = document.createElement('div');
+    toast.className = 'toast';
+    toast.textContent = message;
+    container.appendChild(toast);
+    setTimeout(() => {
+      toast.style.opacity = '0';
+      toast.style.transform = 'translateY(6px)';
+      setTimeout(() => toast.remove(), 260);
+    }, 3000);
+  }
+
+  function normalizeMovieKey(item) {
+    const raw = typeof item === 'string' ? item : (item?.slug || item?.detail_url || item?.id || item?.title || '');
+    return String(raw)
+      .replace(/^https?:\/\/[^/]+\//i, '')
+      .replace(/^\/+|\/+$/g, '')
+      .toLowerCase();
+  }
+
+  // ========================================================================
+  // DEDUPLICATED API CLIENT
+  // ========================================================================
+  const inflightRequests = new Map();
+  const responseCache = new Map();
+  const CACHE_TTL_MS = 120 * 1000;
+
+  async function apiGet(path, { timeout = 14000, signal = null, cacheKey = null } = {}) {
+    if (cacheKey && responseCache.has(cacheKey)) {
+      const cached = responseCache.get(cacheKey);
+      if (Date.now() - cached.ts < CACHE_TTL_MS) {
+        return cached.data;
+      }
+      responseCache.delete(cacheKey);
+    }
+
+    if (cacheKey && inflightRequests.has(cacheKey)) {
+      return inflightRequests.get(cacheKey);
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('Request timeout')), timeout);
+    if (signal) {
+      if (signal.aborted) {
+        clearTimeout(timer);
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      signal.addEventListener('abort', () => controller.abort(signal.reason), { once: true });
+    }
+
+    const promise = fetch(`${API_BASE}${path}`, { signal: controller.signal })
+      .then(async (res) => {
+        const json = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error(json?.message || json?.error || `HTTP ${res.status}`);
+        }
+        if (cacheKey && json) {
+          responseCache.set(cacheKey, { ts: Date.now(), data: json });
+        }
+        return json;
+      })
+      .finally(() => {
+        clearTimeout(timer);
+        if (cacheKey) inflightRequests.delete(cacheKey);
+      });
+
+    if (cacheKey) inflightRequests.set(cacheKey, promise);
+    return promise;
+  }
+
+  // ========================================================================
+  // NORMALIZATION (ONLY REAL SCRAPED METADATA — NO FAKE DEFAULTS)
+  // ========================================================================
+  function parseLanguagesFromText(text, fallbackArr = []) {
+    const known = [
+      'Hindi', 'English', 'Tamil', 'Telugu', 'Malayalam', 'Kannada', 'Punjabi',
+      'Bengali', 'Marathi', 'Gujarati', 'Urdu', 'Korean', 'Japanese',
+      'Spanish', 'French', 'Turkish', 'Chinese', 'Dual Audio', 'Multi Audio'
+    ];
+    const lower = String(text || '').toLowerCase();
+    const found = known.filter((lang) => lower.includes(lang.toLowerCase()));
+    if (found.length > 0) return found;
+    return Array.isArray(fallbackArr) ? fallbackArr.filter(Boolean) : [];
+  }
+
+  function parseQualitiesFromText(text, fallbackArr = []) {
+    const known = ['4K', '2160p', '1080p', '720p', '480p', 'WEB-DL', 'BluRay', 'HDR', 'HEVC'];
+    const lower = String(text || '').toLowerCase();
+    const found = known.filter((q) => lower.includes(q.toLowerCase()));
+    if (found.length > 0) return found;
+    return Array.isArray(fallbackArr) ? fallbackArr.filter(Boolean) : [];
+  }
+
+  function normalizeItem(raw) {
+    if (!raw) return null;
+    const title = raw.title || raw.name || raw.full_title || '';
+    if (!title) return null;
+
+    const fullTitle = raw.full_title || title;
+    const slug = raw.slug || raw.detail_url || raw.url || String(raw.id || '');
+    const poster = raw.poster || raw.image || raw.poster_path || '';
+    const year = raw.year || (raw.release_year ? String(raw.release_year) : '') || '';
+    const rawRating = raw.rating ?? raw.imdb_rating ?? raw.vote_average;
+    const rating = rawRating && String(rawRating).toUpperCase() !== 'N/A' ? String(rawRating) : '';
+
+    const audio = Array.isArray(raw.audio) && raw.audio.length
+      ? raw.audio
+      : parseLanguagesFromText(fullTitle, []);
+    const qualities = Array.isArray(raw.qualities) && raw.qualities.length
+      ? raw.qualities
+      : parseQualitiesFromText(fullTitle, []);
+
+    const isSeries =
+      raw.media_type === 'tv' ||
+      /season|series|episode|s\d{1,2}/i.test(fullTitle);
+
+    return {
+      id: slug || title,
+      slug,
+      title,
+      full_title: fullTitle,
+      poster,
+      year: year ? String(year) : '',
+      rating,
+      audio,
+      qualities,
+      caption: raw.caption || raw.category || '',
+      media_type: isSeries ? 'tv' : 'movie',
+      is_database: Boolean(raw.is_database),
+      download_links: Array.isArray(raw.download_links) ? raw.download_links : []
+    };
+  }
+
+  function deduplicateItems(list) {
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+      if (!item) continue;
+      const key = normalizeMovieKey(item) || item.title.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+    return out;
+  }
+
+  // ========================================================================
+  // APPLICATION STATE
+  // ========================================================================
+  const state = {
+    currentPage: 'home',
+    previousPage: 'home',
+    moviesCat: 'all',
+    moviesPage: 1,
+    seriesCat: 'web-series',
+    seriesPage: 1,
+    currentDetail: null,
+    searchDebounce: null,
+    searchAbort: null,
+    lastSearchQuery: '',
+    dlFilter: 'all',
+    watchlist: loadWatchlist()
+  };
+
+  function loadWatchlist() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(WATCHLIST_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveWatchlist() {
+    localStorage.setItem(WATCHLIST_KEY, JSON.stringify(state.watchlist));
+    updateWatchlistBadge();
+  }
+
+  function isInWatchlist(movie) {
+    const key = normalizeMovieKey(movie);
+    return state.watchlist.some((w) => normalizeMovieKey(w) === key);
+  }
+
+  function toggleWatchlist(movie) {
+    if (!movie) return false;
+    const key = normalizeMovieKey(movie);
+    const idx = state.watchlist.findIndex((w) => normalizeMovieKey(w) === key);
+    let added = false;
+
+    if (idx >= 0) {
+      state.watchlist.splice(idx, 1);
+      showToast(`Removed "${movie.title}" from Watchlist`);
+    } else {
+      state.watchlist.unshift({
+        id: movie.id || movie.slug,
+        slug: movie.slug || movie.id,
+        title: movie.title,
+        full_title: movie.full_title || movie.title,
+        poster: movie.poster || '',
+        year: movie.year || '',
+        rating: movie.rating || '',
+        audio: movie.audio || [],
+        qualities: movie.qualities || [],
+        caption: movie.caption || '',
+        media_type: movie.media_type || 'movie'
+      });
+      added = true;
+      showToast(`Added "${movie.title}" to Watchlist`);
+    }
+
+    saveWatchlist();
+    syncDetailWatchlistBtn();
+    updateHeroWatchlistBtn();
+    updateCardWatchlistButtons();
+    if (state.currentPage === 'watchlist') {
+      renderWatchlistPage();
+    }
+    return added;
+  }
+
+  function updateCardWatchlistButtons() {
+    $$('.movie-card[data-movie-key]').forEach((card) => {
+      const key = card.dataset.movieKey;
+      const btn = card.querySelector('.card-wl-btn');
+      if (!btn || !key) return;
+      const saved = state.watchlist.some((w) => normalizeMovieKey(w) === key);
+      btn.classList.toggle('saved', saved);
+      btn.textContent = saved ? '✓' : '+';
+      btn.title = saved ? 'In Watchlist (click to remove)' : 'Add to Watchlist';
+    });
+  }
+
+  function updateWatchlistBadge() {
+    const badge = $('#nav-wl-badge');
+    if (!badge) return;
+    const count = state.watchlist.length;
+    badge.textContent = String(count);
+    badge.hidden = count === 0;
+  }
+
+  // ========================================================================
+  // NAVIGATION & ROUTING
+  // ========================================================================
+  function showPage(pageName, updateHash = true) {
+    if (state.currentPage !== pageName) {
+      state.previousPage = state.currentPage;
+      state.currentPage = pageName;
+    }
+
+    if (updateHash && !['details', 'search'].includes(pageName)) {
+      const targetHash = `#${pageName}`;
+      if (window.location.hash !== targetHash) {
+        try { history.pushState({ page: pageName }, '', targetHash); } catch {}
+      }
+    }
+
+    $$('.page-view').forEach((el) => el.classList.remove('active'));
+    const target = $(`#view-${pageName}`);
+    if (target) target.classList.add('active');
+
+    $$('.nav-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.page === pageName));
+    $$('.bottom-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.page === pageName));
+
+    // Close mobile drawer & quick search dropdown
+    const navLinks = $('#nav-links');
+    const menuBtn = $('#mobile-menu-btn');
+    if (navLinks && navLinks.classList.contains('open')) {
+      navLinks.classList.remove('open');
+      if (menuBtn) menuBtn.setAttribute('aria-expanded', 'false');
+    }
+    const qDrop = $('#search-quick-dropdown');
+    if (qDrop) qDrop.hidden = true;
+
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    if (pageName === 'movies' && $('#grid-movies').children.length === 0) {
+      loadMoviesCatalog(state.moviesCat, true);
+    } else if (pageName === 'series' && $('#grid-series').children.length === 0) {
+      loadSeriesCatalog(state.seriesCat, true);
+    } else if (pageName === 'downloads') {
+      DownloadEngine.renderDashboard();
+    } else if (pageName === 'watchlist') {
+      renderWatchlistPage();
+    }
+  }
+
+  // ========================================================================
+  // POSTER CARDS & SKELETON RENDERERS
+  // ========================================================================
+  function renderSkeletons(container, count = 8) {
+    if (!container) return;
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < count; i++) {
+      const sk = document.createElement('div');
+      sk.className = 'skeleton-card';
+      sk.innerHTML =
+        '<div class="skeleton-poster"></div>' +
+        '<div class="skeleton-line"></div>' +
+        '<div class="skeleton-line short"></div>';
+      frag.appendChild(sk);
+    }
+    container.innerHTML = '';
+    container.appendChild(frag);
+  }
+
+  function createPosterCard(movie) {
+    const card = document.createElement('article');
+    card.className = 'movie-card';
+    card.tabIndex = 0;
+    card.dataset.movieKey = normalizeMovieKey(movie);
+    card.setAttribute('role', 'button');
+    card.setAttribute('aria-label', movie.title);
+
+    const posterSrc = movie.poster || POSTER_FALLBACK;
+    const primaryQuality = (movie.qualities && movie.qualities[0]) || 'HD';
+    const languageText = (movie.audio && movie.audio.slice(0, 2).join(' • ')) || 'Multi Audio';
+    const yearText = movie.year || 'New';
+    const typeLabel = movie.media_type === 'tv' ? 'Series' : 'Movie';
+    const ratingBadge = movie.rating
+      ? `<span class="card-rating-badge">★ ${escapeHtml(movie.rating)}</span>`
+      : '';
+    const saved = isInWatchlist(movie);
+
+    card.innerHTML = `
+      <div class="card-poster-box">
+        <img class="card-poster-img" src="${escapeHtml(posterSrc)}" alt="${escapeHtml(movie.title)}" loading="lazy" decoding="async">
+        <div class="card-poster-scrim"></div>
+        <span class="card-quality-badge">${escapeHtml(primaryQuality)}</span>
+        ${ratingBadge}
+        <div class="card-hover-play" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
+        </div>
+        <span class="card-lang-overlay" title="${escapeHtml(languageText)}">${escapeHtml(languageText)}</span>
+        <button type="button" class="card-wl-btn ${saved ? 'saved' : ''}" title="${saved ? 'In Watchlist' : 'Add to Watchlist'}" aria-label="Toggle Watchlist">${saved ? '✓' : '+'}</button>
+      </div>
+      <div class="card-body">
+        <h3 class="card-title">${escapeHtml(movie.title)}</h3>
+        <div class="card-meta-line">
+          <span>${escapeHtml(yearText)} • ${escapeHtml(typeLabel)}</span>
+          <span class="card-q-chip">${escapeHtml(primaryQuality)}</span>
+        </div>
+      </div>
+    `;
+
+    const img = card.querySelector('.card-poster-img');
+    img.addEventListener('error', () => {
+      if (!img.dataset.fallbackApplied) {
+        img.dataset.fallbackApplied = '1';
+        img.src = POSTER_FALLBACK;
+      }
+    });
+
+    card.querySelector('.card-wl-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleWatchlist(movie);
+    });
+
+    const open = () => openMovieDetails(movie);
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        open();
+      }
+    });
+
+    return card;
+  }
+
+  function renderPosterCollection(container, movies, { append = false, emptyMsg = 'No movies available.', onRetry = null } = {}) {
+    if (!container) return;
+    if (!append) container.innerHTML = '';
+
+    if (!movies || movies.length === 0) {
+      if (!append) {
+        const notice = document.createElement('div');
+        notice.className = 'card-inline-error';
+        notice.innerHTML = `<span>${escapeHtml(emptyMsg)}</span>`;
+        if (onRetry) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn btn-yellow-outline btn-sm';
+          btn.textContent = 'Retry';
+          btn.addEventListener('click', onRetry);
+          notice.appendChild(btn);
+        }
+        container.appendChild(notice);
+      }
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    movies.forEach((m) => frag.appendChild(createPosterCard(m)));
+    container.appendChild(frag);
+  }
+
+  // ========================================================================
+  // HOMEPAGE DATA LOADING (REAL SCRAPER ENDPOINTS ONLY — SINGLE HDHUB4U SERVER)
+  // ========================================================================
+  let heroMovie = null;
+  let heroSlides = [];
+  let heroIndex = 0;
+  let heroTimer = null;
+
+  function updateHeroWatchlistBtn() {
+    const btn = $('#hero-watchlist-btn');
+    if (!btn || !heroMovie) return;
+    btn.textContent = isInWatchlist(heroMovie) ? '✓ In Watchlist' : '+ Watchlist';
+  }
+
+  function renderHeroDots() {
+    const dotsWrap = $('#hero-dots');
+    const navWrap = $('#hero-nav-controls');
+    if (!dotsWrap) return;
+    dotsWrap.innerHTML = '';
+
+    if (heroSlides.length <= 1) {
+      if (navWrap) navWrap.hidden = true;
+      return;
+    }
+
+    if (navWrap) navWrap.hidden = false;
+    heroSlides.forEach((slide, idx) => {
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = `hero-dot${idx === heroIndex ? ' active' : ''}`;
+      dot.setAttribute('aria-label', `Featured slide ${idx + 1}: ${slide.title}`);
+      dot.addEventListener('click', () => {
+        heroIndex = idx;
+        renderHeroSpotlight(heroSlides[heroIndex]);
+        restartHeroAutoplay();
+      });
+      dotsWrap.appendChild(dot);
+    });
+  }
+
+  function stepHeroSlide(delta) {
+    if (heroSlides.length <= 1) return;
+    heroIndex = (heroIndex + delta + heroSlides.length) % heroSlides.length;
+    renderHeroSpotlight(heroSlides[heroIndex]);
+    restartHeroAutoplay();
+  }
+
+  function restartHeroAutoplay() {
+    if (heroTimer) {
+      clearInterval(heroTimer);
+      heroTimer = null;
+    }
+    if (heroSlides.length <= 1) return;
+    heroTimer = setInterval(() => {
+      if (state.currentPage !== 'home' || !$('#player-modal')?.hidden) return;
+      heroIndex = (heroIndex + 1) % heroSlides.length;
+      renderHeroSpotlight(heroSlides[heroIndex]);
+    }, 7500);
+  }
+
+  function setHeroSlides(items) {
+    const candidates = deduplicateItems((items || []).filter((m) => m && m.poster));
+    if (!candidates.length) return;
+    heroSlides = candidates.slice(0, 6);
+    if (heroIndex >= heroSlides.length) heroIndex = 0;
+    renderHeroSpotlight(heroSlides[heroIndex]);
+    renderHeroDots();
+    restartHeroAutoplay();
+  }
+
+  function renderHeroSpotlight(movie) {
+    const hero = $('#hero-spotlight');
+    if (!hero || !movie) return;
+    heroMovie = movie;
+
+    const bg = $('#hero-bg');
+    if (bg && movie.poster) {
+      bg.style.backgroundImage = `url("${movie.poster}")`;
+    }
+
+    const posterImg = $('#hero-poster-img');
+    if (posterImg) {
+      posterImg.dataset.fallbackApplied = '';
+      posterImg.src = movie.poster || POSTER_FALLBACK;
+      posterImg.alt = `${movie.title} poster`;
+      posterImg.onerror = () => {
+        if (!posterImg.dataset.fallbackApplied) {
+          posterImg.dataset.fallbackApplied = '1';
+          posterImg.src = POSTER_FALLBACK;
+        }
+      };
+    }
+
+    const tags = [];
+    tags.push('<span class="tag-pill tag-pill-red">HDHub4u Server</span>');
+    tags.push(`<span class="tag-pill tag-pill-gold">${movie.media_type === 'tv' ? 'Web Series' : 'Featured'}</span>`);
+    if (movie.qualities && movie.qualities[0]) {
+      tags.push(`<span class="tag-pill">${escapeHtml(movie.qualities[0])}</span>`);
+    }
+    if (movie.audio && movie.audio[0]) {
+      tags.push(`<span class="tag-pill">${escapeHtml(movie.audio[0])}</span>`);
+    }
+    $('#hero-tags').innerHTML = tags.join('');
+    $('#hero-title').textContent = movie.title;
+
+    const metaParts = [];
+    if (movie.year) metaParts.push(movie.year);
+    if (movie.rating) metaParts.push(`★ ${movie.rating}`);
+    if (movie.audio && movie.audio.length) metaParts.push(movie.audio.slice(0, 2).join(', '));
+    if (movie.qualities && movie.qualities.length) metaParts.push(movie.qualities.slice(0, 3).join(' / '));
+    $('#hero-meta').textContent = metaParts.join('  •  ');
+
+    $('#hero-desc').textContent = movie.caption || movie.full_title || '';
+    updateHeroWatchlistBtn();
+
+    $$('#hero-dots .hero-dot').forEach((d, idx) => {
+      d.classList.toggle('active', idx === heroIndex);
+    });
+
+    $('#hero-watch-btn').onclick = () => playFromScraper(movie);
+    $('#hero-details-btn').onclick = () => openMovieDetails(movie);
+    $('#hero-watchlist-btn').onclick = () => toggleWatchlist(movie);
+
+    hero.hidden = false;
+  }
+
+  async function fetchScraperSection(endpoint, cacheKey, filterMoviesOnly = false) {
+    const data = await apiGet(endpoint, { cacheKey });
+    let list = (data?.results || []).map(normalizeItem).filter(Boolean);
+    if (filterMoviesOnly) {
+      const onlyMovies = list.filter((m) => m.media_type === 'movie');
+      if (onlyMovies.length > 0) list = onlyMovies;
+    }
+    return deduplicateItems(list);
+  }
+
+  async function loadHomeSection(rowId, endpoint, cacheKey, { filterMoviesOnly = false, onResults = null } = {}) {
+    const container = $(`#${rowId}`);
+    if (!container) return;
+    renderSkeletons(container, 7);
+
+    const run = async () => {
+      try {
+        const items = await fetchScraperSection(endpoint, cacheKey, filterMoviesOnly);
+        if (onResults && items.length > 0) onResults(items);
+        renderPosterCollection(container, items.slice(0, 16), {
+          emptyMsg: 'No titles returned by HDHub4u for this section.',
+          onRetry: () => {
+            responseCache.delete(cacheKey);
+            loadHomeSection(rowId, endpoint, cacheKey, { filterMoviesOnly, onResults });
+          }
+        });
+      } catch (err) {
+        renderPosterCollection(container, [], {
+          emptyMsg: `Could not reach HDHub4u (${err.message}).`,
+          onRetry: () => {
+            responseCache.delete(cacheKey);
+            loadHomeSection(rowId, endpoint, cacheKey, { filterMoviesOnly, onResults });
+          }
+        });
+      }
+    };
+
+    return run();
+  }
+
+  function loadWorldwideSection(cat = 'worldwide') {
+    const seeAll = $('#worldwide-see-all-btn');
+    if (seeAll) seeAll.dataset.cat = cat;
+    loadHomeSection(
+      'row-worldwide',
+      `/api/category?cat=${encodeURIComponent(cat)}&page=1`,
+      `home_world_${cat}`,
+      { filterMoviesOnly: false }
+    );
+  }
+
+  async function checkPingStatus() {
+    const dot = $('#live-status-dot');
+    const pill = $('#live-status-pill');
+    try {
+      const res = await apiGet('/api/ping', { timeout: 7000, cacheKey: 'ping' });
+      const domain = res?.active_domain ? `HDHub4u Connected (${res.active_domain})` : 'HDHub4u Online';
+      if (dot) {
+        dot.classList.remove('offline');
+        dot.classList.add('online');
+        dot.title = domain;
+      }
+      if (pill) {
+        pill.title = domain;
+        const label = pill.querySelector('.server-pill-label');
+        if (label) label.textContent = 'HDHub4u Live';
+      }
+    } catch {
+      if (dot) {
+        dot.classList.remove('online');
+        dot.classList.add('offline');
+        dot.title = 'HDHub4u offline or unreachable';
+      }
+      if (pill) {
+        pill.title = 'HDHub4u reconnecting';
+        const label = pill.querySelector('.server-pill-label');
+        if (label) label.textContent = 'Reconnecting';
+      }
+    }
+  }
+
+  function loadHomeData() {
+    checkPingStatus();
+    loadHomeSection('row-featured', '/api/featured?limit=24', 'home_featured', {
+      filterMoviesOnly: true,
+      onResults: (items) => {
+        setHeroSlides(items);
+      }
+    });
+    loadHomeSection('row-trending', '/api/trending?limit=24', 'home_trending', {
+      filterMoviesOnly: true,
+      onResults: (items) => {
+        if (!heroSlides.length) setHeroSlides(items);
+      }
+    });
+    loadWorldwideSection('worldwide');
+    loadHomeSection('row-latest', '/api/category?cat=all&page=1', 'home_latest', {
+      filterMoviesOnly: true
+    });
+    loadHomeSection('row-popular', '/api/category?cat=top_rated&page=1', 'home_popular', {
+      filterMoviesOnly: true
+    });
+    loadHomeSection('row-recommended', '/api/category?cat=hollywood&page=1', 'home_recommended', {
+      filterMoviesOnly: true
+    });
+  }
+
+  // ========================================================================
+  // MOVIES & WEB SERIES CATALOG PAGES
+  // ========================================================================
+  async function loadMoviesCatalog(category = 'all', reset = true) {
+    state.moviesCat = category;
+    if (reset) {
+      state.moviesPage = 1;
+      state.moviesLoadedCount = 0;
+    }
+
+    const grid = $('#grid-movies');
+    const emptyEl = $('#movies-empty');
+    const moreWrap = $('#movies-load-more-wrap');
+    const moreBtn = $('#movies-load-more-btn');
+    const countBadge = $('#movies-count-badge');
+
+    if (emptyEl) emptyEl.hidden = true;
+    if (reset) {
+      if (moreWrap) moreWrap.hidden = true;
+      if (countBadge) countBadge.textContent = 'Loading...';
+      renderSkeletons(grid, 12);
+    } else if (moreBtn) {
+      moreBtn.disabled = true;
+      moreBtn.textContent = 'Loading...';
+    }
+
+    try {
+      let endpoint = `/api/category?cat=${encodeURIComponent(category)}&page=${state.moviesPage}`;
+      if (category === 'featured') endpoint = '/api/featured?limit=40';
+      else if (category === 'trending') endpoint = '/api/trending?limit=30';
+
+      const data = await apiGet(endpoint, { cacheKey: `cat_${category}_${state.moviesPage}` });
+      const items = deduplicateItems((data?.results || []).map(normalizeItem).filter(Boolean));
+
+      if (reset && items.length === 0) {
+        grid.innerHTML = '';
+        if (emptyEl) emptyEl.hidden = false;
+        if (countBadge) countBadge.textContent = '0 titles';
+      } else {
+        renderPosterCollection(grid, items, { append: !reset });
+        state.moviesLoadedCount = (state.moviesLoadedCount || 0) + items.length;
+        if (countBadge) countBadge.textContent = `${state.moviesLoadedCount} titles`;
+        const canPaginate = category !== 'featured' && category !== 'trending' && items.length >= 12;
+        if (moreWrap) moreWrap.hidden = !canPaginate;
+      }
+    } catch {
+      if (reset) {
+        grid.innerHTML = '';
+        if (emptyEl) emptyEl.hidden = false;
+        if (countBadge) countBadge.textContent = 'Unavailable';
+      } else {
+        showToast('Failed to load more movies.');
+      }
+    } finally {
+      if (moreBtn) {
+        moreBtn.disabled = false;
+        moreBtn.textContent = 'Load More';
+      }
+    }
+  }
+
+  async function loadSeriesCatalog(category = 'web-series', reset = true) {
+    state.seriesCat = category;
+    if (reset) {
+      state.seriesPage = 1;
+      state.seriesLoadedCount = 0;
+    }
+
+    const grid = $('#grid-series');
+    const emptyEl = $('#series-empty');
+    const moreWrap = $('#series-load-more-wrap');
+    const moreBtn = $('#series-load-more-btn');
+    const countBadge = $('#series-count-badge');
+
+    if (emptyEl) emptyEl.hidden = true;
+    if (reset) {
+      if (moreWrap) moreWrap.hidden = true;
+      if (countBadge) countBadge.textContent = 'Loading...';
+      renderSkeletons(grid, 12);
+    } else if (moreBtn) {
+      moreBtn.disabled = true;
+      moreBtn.textContent = 'Loading...';
+    }
+
+    try {
+      const endpoint = `/api/category?cat=${encodeURIComponent(category)}&page=${state.seriesPage}`;
+      const data = await apiGet(endpoint, { cacheKey: `series_${category}_${state.seriesPage}` });
+      const items = deduplicateItems((data?.results || []).map(normalizeItem).filter(Boolean));
+
+      if (reset && items.length === 0) {
+        grid.innerHTML = '';
+        if (emptyEl) emptyEl.hidden = false;
+        if (countBadge) countBadge.textContent = '0 series';
+      } else {
+        renderPosterCollection(grid, items, { append: !reset });
+        state.seriesLoadedCount = (state.seriesLoadedCount || 0) + items.length;
+        if (countBadge) countBadge.textContent = `${state.seriesLoadedCount} series`;
+        if (moreWrap) moreWrap.hidden = items.length < 12;
+      }
+    } catch {
+      if (reset) {
+        grid.innerHTML = '';
+        if (emptyEl) emptyEl.hidden = false;
+        if (countBadge) countBadge.textContent = 'Unavailable';
+      } else {
+        showToast('Failed to load more series.');
+      }
+    } finally {
+      if (moreBtn) {
+        moreBtn.disabled = false;
+        moreBtn.textContent = 'Load More';
+      }
+    }
+  }
+
+  // ========================================================================
+  // FAST DEBOUNCED SCRAPER SEARCH
+  // ========================================================================
+  async function executeSearch(query) {
+    const clean = query.trim();
+    if (!clean) return;
+
+    state.lastSearchQuery = clean;
+    if (state.searchAbort) {
+      state.searchAbort.abort();
+    }
+    state.searchAbort = new AbortController();
+
+    showPage('search');
+
+    const titleEl = $('#search-results-title');
+    const subEl = $('#search-results-subtitle');
+    const loadingEl = $('#search-loading');
+    const grid = $('#grid-search');
+    const emptyEl = $('#search-empty');
+    const emptyTitle = $('#search-empty-title');
+    const emptyText = $('#search-empty-text');
+    const retryBtn = $('#search-retry-btn');
+
+    if (titleEl) titleEl.textContent = `Search: "${clean}"`;
+    if (subEl) subEl.textContent = 'Searching backend scraper...';
+    if (emptyEl) emptyEl.hidden = true;
+    if (retryBtn) retryBtn.hidden = true;
+
+    // Show loading indicator only if request takes >150ms (keeps fast cached hits flicker-free)
+    let spinnerTimer = setTimeout(() => {
+      if (loadingEl) loadingEl.hidden = false;
+      renderSkeletons(grid, 8);
+    }, 150);
+
+    try {
+      const data = await apiGet(`/api/search?q=${encodeURIComponent(clean)}`, {
+        signal: state.searchAbort.signal,
+        cacheKey: `search_${clean.toLowerCase()}`
+      });
+
+      clearTimeout(spinnerTimer);
+      if (loadingEl) loadingEl.hidden = true;
+
+      // Filter out unrelated local DB seed fallbacks and empty-search homepage dumps
+      const qLower = clean.toLowerCase();
+      const qTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
+      const matchesTokens = (item) => {
+        const hay = `${item.title} ${item.full_title} ${item.caption} ${item.slug}`.toLowerCase();
+        if (qTokens.length === 0) return hay.includes(qLower);
+        return qTokens.some((tok) => hay.includes(tok));
+      };
+
+      const rawResults = (data?.results || []).map(normalizeItem).filter(Boolean);
+      let validResults = deduplicateItems(
+        rawResults.filter((item) => {
+          if (!item.is_database) return true;
+          return matchesTokens(item);
+        })
+      );
+
+      // Some mirror HTML search pages return ~50+ unrelated sidebar/home posts on 0 matches
+      if (validResults.length > 24 && !validResults.some(matchesTokens)) {
+        validResults = [];
+      }
+
+      if (validResults.length === 0) {
+        grid.innerHTML = '';
+        if (subEl) subEl.textContent = '0 matches found';
+        if (emptyTitle) emptyTitle.textContent = `No results found for "${clean}"`;
+        if (emptyText) emptyText.textContent = 'Check the spelling or try a shorter movie or series title.';
+        if (emptyEl) emptyEl.hidden = false;
+      } else {
+        if (subEl) subEl.textContent = `${validResults.length} matching ${validResults.length === 1 ? 'title' : 'titles'} found`;
+        renderPosterCollection(grid, validResults);
+      }
+    } catch (err) {
+      clearTimeout(spinnerTimer);
+      if (loadingEl) loadingEl.hidden = true;
+      if (err.name === 'AbortError') return;
+
+      grid.innerHTML = '';
+      if (subEl) subEl.textContent = 'Search failed';
+      if (emptyTitle) emptyTitle.textContent = 'Unable to complete search';
+      if (emptyText) emptyText.textContent = `Scraper request error: ${err.message}`;
+      if (retryBtn) {
+        retryBtn.hidden = false;
+        retryBtn.onclick = () => {
+          responseCache.delete(`search_${clean.toLowerCase()}`);
+          executeSearch(clean);
+        };
+      }
+      if (emptyEl) emptyEl.hidden = false;
+    }
+  }
+
+  function hideQuickSearch() {
+    const drop = $('#search-quick-dropdown');
+    if (drop) {
+      drop.hidden = true;
+      drop.innerHTML = '';
+    }
+  }
+
+  async function renderQuickSearch(query) {
+    const drop = $('#search-quick-dropdown');
+    if (!drop || !query) return;
+
+    try {
+      const data = await apiGet(`/api/search?q=${encodeURIComponent(query)}`, {
+        cacheKey: `search_${query.toLowerCase()}`,
+        timeout: 12000
+      });
+      if (($('#search-input')?.value || '').trim().toLowerCase() !== query.toLowerCase()) return;
+
+      const qLower = query.toLowerCase();
+      const qTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
+      const matchesTokens = (item) => {
+        const hay = `${item.title} ${item.full_title} ${item.caption} ${item.slug}`.toLowerCase();
+        if (qTokens.length === 0) return hay.includes(qLower);
+        return qTokens.some((tok) => hay.includes(tok));
+      };
+
+      const raw = (data?.results || []).map(normalizeItem).filter(Boolean);
+      let items = deduplicateItems(raw);
+      if (items.length > 24 && !items.some(matchesTokens)) items = [];
+
+      if (items.length === 0) {
+        drop.innerHTML = `<div class="quick-search-item"><div class="quick-search-info"><div class="quick-search-sub">No matches for "${escapeHtml(query)}" on HDHub4u</div></div></div>`;
+        drop.hidden = false;
+        return;
+      }
+
+      drop.innerHTML = '';
+      const frag = document.createDocumentFragment();
+      items.slice(0, 5).forEach((item) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'quick-search-item';
+        const typeLabel = item.media_type === 'tv' ? 'Web Series' : 'Movie';
+        const meta = [item.year, item.audio?.[0] || typeLabel, item.qualities?.[0]].filter(Boolean).join(' • ');
+        row.innerHTML = `
+          <img class="quick-search-thumb" src="${escapeHtml(item.poster || POSTER_FALLBACK)}" alt="" loading="lazy" />
+          <div class="quick-search-info">
+            <div class="quick-search-title">${escapeHtml(item.title)}</div>
+            <div class="quick-search-sub">${escapeHtml(meta || 'HDHub4u Direct')}</div>
+          </div>
+          <span class="tag-pill">${typeLabel}</span>
+        `;
+        const img = row.querySelector('img');
+        img.onerror = () => { img.src = POSTER_FALLBACK; };
+        row.addEventListener('click', () => {
+          hideQuickSearch();
+          openMovieDetails(item);
+        });
+        frag.appendChild(row);
+      });
+
+      const allBtn = document.createElement('button');
+      allBtn.type = 'button';
+      allBtn.className = 'quick-search-all';
+      allBtn.textContent = `View all ${items.length} results for "${query}" →`;
+      allBtn.addEventListener('click', () => {
+        hideQuickSearch();
+        executeSearch(query);
+      });
+      frag.appendChild(allBtn);
+
+      drop.appendChild(frag);
+      drop.hidden = false;
+    } catch {
+      hideQuickSearch();
+    }
+  }
+
+  function onSearchInput(value) {
+    clearTimeout(state.searchDebounce);
+    const clearBtn = $('#search-clear-btn');
+    if (clearBtn) clearBtn.hidden = !value.trim();
+
+    const clean = value.trim();
+    if (!clean) {
+      hideQuickSearch();
+      if (state.searchAbort) state.searchAbort.abort();
+      if (state.currentPage === 'search') {
+        showPage(state.previousPage && state.previousPage !== 'search' ? state.previousPage : 'home');
+      }
+      return;
+    }
+
+    if (clean.length < 2) {
+      hideQuickSearch();
+      return;
+    }
+
+    state.searchDebounce = setTimeout(() => {
+      if (state.currentPage === 'search') {
+        hideQuickSearch();
+        executeSearch(clean);
+      } else {
+        renderQuickSearch(clean);
+      }
+    }, 280);
+  }
+
+  // ========================================================================
+  // MOVIE DETAILS PAGE
+  // ========================================================================
+  function syncDetailWatchlistBtn() {
+    const btn = $('#detail-watchlist-btn');
+    if (!btn || !state.currentDetail) return;
+    btn.textContent = isInWatchlist(state.currentDetail) ? '✓ In Watchlist' : '+ Add to Watchlist';
+  }
+
+  function populateDetailView(movie, detailsData) {
+    const merged = {
+      ...movie,
+      ...(detailsData ? {
+        title: detailsData.title || movie.title,
+        full_title: detailsData.full_title || movie.full_title || movie.title,
+        poster: detailsData.poster || movie.poster,
+        year: detailsData.year ? String(detailsData.year) : movie.year,
+        rating: (detailsData.rating && detailsData.rating !== 'N/A') ? String(detailsData.rating) : movie.rating,
+        storyline: detailsData.storyline || '',
+        stream_players: detailsData.stream_players || [],
+        download_links: detailsData.download_links || [],
+        media_type: detailsData.media_type || movie.media_type
+      } : {})
+    };
+
+    const parsedLangs = parseLanguagesFromText(merged.full_title, merged.audio);
+    const parsedQuals = parseQualitiesFromText(merged.full_title, merged.qualities);
+    if (merged.download_links?.length) {
+      merged.download_links.forEach((dl) => {
+        if (dl.quality && dl.quality !== 'Unknown' && !parsedQuals.includes(dl.quality)) {
+          parsedQuals.push(dl.quality);
+        }
+      });
+    }
+
+    merged.audio = parsedLangs;
+    merged.qualities = parsedQuals;
+    state.currentDetail = merged;
+
+    const heroBg = $('#detail-hero-bg');
+    if (heroBg) {
+      heroBg.style.backgroundImage = merged.poster ? `url("${merged.poster}")` : 'none';
+    }
+
+    const posterImg = $('#detail-poster');
+    posterImg.dataset.fallbackApplied = '';
+    posterImg.src = merged.poster || POSTER_FALLBACK;
+    posterImg.alt = merged.title;
+    posterImg.onerror = () => {
+      if (!posterImg.dataset.fallbackApplied) {
+        posterImg.dataset.fallbackApplied = '1';
+        posterImg.src = POSTER_FALLBACK;
+      }
+    };
+
+    $('#detail-title').textContent = merged.title;
+    const fullTitleEl = $('#detail-full-title');
+    if (merged.full_title && merged.full_title !== merged.title) {
+      fullTitleEl.textContent = merged.full_title;
+      fullTitleEl.hidden = false;
+    } else {
+      fullTitleEl.hidden = true;
+    }
+
+    $('#detail-year').textContent = merged.year || '—';
+    $('#detail-rating').textContent = merged.rating ? `★ ${merged.rating} / 10` : 'Not Rated';
+    $('#detail-language').textContent = merged.audio.length ? merged.audio.join(', ') : '—';
+    $('#detail-genre').textContent = merged.caption || (merged.media_type === 'tv' ? 'Web Series' : 'Movie');
+    $('#detail-quality').textContent = merged.qualities.length ? merged.qualities.join(', ') : 'HD';
+    $('#detail-description').textContent =
+      merged.storyline || merged.caption || 'No synopsis was provided by the source for this release.';
+
+    $('#detail-watch-btn').onclick = () => playFromScraper(merged);
+    $('#detail-download-btn').onclick = () => initiateMovieDownload(merged);
+    $('#detail-watchlist-btn').onclick = () => toggleWatchlist(merged);
+    syncDetailWatchlistBtn();
+
+    // Strict Single-Server Rule:
+    // For movies, only one direct HDHub4u stream runs via "Watch Now" — no extra server mirrors list.
+    // For Web Series, render clean episode rows here when available.
+    const sourcesBox = $('#detail-sources');
+    const sourcesList = $('#detail-sources-list');
+    const sourcesTitle = $('#detail-sources-title');
+    sourcesList.innerHTML = '';
+
+    const players = merged.stream_players || [];
+    if (merged.media_type === 'tv' && players.length > 0) {
+      if (sourcesTitle) sourcesTitle.textContent = 'Episodes — HDHub4u Server';
+
+      players.forEach((p, idx) => {
+        const row = document.createElement('div');
+        row.className = 'source-row';
+        row.innerHTML = `
+          <div class="source-row-meta">
+            <span class="source-row-title">${escapeHtml(p.name || p.label || `Episode ${idx + 1}`)}</span>
+            <span class="source-row-sub">HDHub4u Direct Stream</span>
+          </div>
+          <button type="button" class="btn btn-red btn-sm">Play Episode</button>
+        `;
+        row.querySelector('button').addEventListener('click', () => playFromScraper(merged, idx));
+        sourcesList.appendChild(row);
+      });
+
+      sourcesBox.hidden = false;
+    } else {
+      sourcesBox.hidden = true;
+    }
+  }
+
+  async function openMovieDetails(movie) {
+    if (!movie) return;
+    const targetSlug = movie.slug || movie.id;
+    showPage('details');
+
+    const skeleton = $('#detail-skeleton');
+    const errorEl = $('#detail-error');
+    const contentEl = $('#detail-content');
+
+    contentEl.hidden = true;
+    errorEl.hidden = true;
+    skeleton.hidden = false;
+
+    try {
+      const data = await apiGet(
+        `/api/details?url=${encodeURIComponent(targetSlug)}&title=${encodeURIComponent(movie.title || '')}`,
+        { timeout: 16000, cacheKey: `details_${normalizeMovieKey(targetSlug)}` }
+      );
+      const details = data?.details || data?.data;
+      if (!details) {
+        throw new Error('Title details not found on scraper.');
+      }
+      skeleton.hidden = true;
+      populateDetailView(movie, details);
+      contentEl.hidden = false;
+    } catch (err) {
+      skeleton.hidden = true;
+      // If we already have core metadata from the card, still allow viewing & playing via scraper streams
+      if (movie.slug && movie.title) {
+        populateDetailView(movie, null);
+        contentEl.hidden = false;
+      } else {
+        $('#detail-error-msg').textContent = err.message || 'Could not load details.';
+        errorEl.hidden = false;
+        $('#detail-retry-btn').onclick = () => openMovieDetails(movie);
+      }
+    }
+  }
+
+  // ========================================================================
+  // BUILT-IN HTML5 + HLS.JS VIDEO PLAYER (SINGLE HDHUB4U SERVER ONLY)
+  // ========================================================================
+  const Player = {
+    hls: null,
+    servers: [],
+    currentServerIdx: 0,
+    isSeries: false,
+    currentMovie: null,
+    activeObjectUrl: null,
+    subObjectUrl: null,
+    watchdogTimer: null,
+    controlsHideTimer: null,
+    isSeeking: false,
+    bound: false,
+
+    showControls(autoHide = true) {
+      const modal = $('#player-modal');
+      const video = $('#video-player');
+      if (!modal || modal.hidden) return;
+      modal.classList.add('is-controls-visible');
+      clearTimeout(this.controlsHideTimer);
+      if (autoHide && video && !video.paused && $('#player-error').hidden && $('#player-loading').hidden) {
+        this.controlsHideTimer = setTimeout(() => {
+          if (video && !video.paused && $('#player-error').hidden && $('#player-loading').hidden) {
+            modal.classList.remove('is-controls-visible');
+          }
+        }, 2800);
+      }
+    },
+
+    updateBufferBar() {
+      const video = $('#video-player');
+      const fill = $('#player-buffer-fill');
+      if (!video || !fill) return;
+      const dur = Number.isFinite(video.duration) ? video.duration : 0;
+      if (dur <= 0 || !video.buffered || video.buffered.length === 0) {
+        fill.style.width = '0%';
+        return;
+      }
+      try {
+        const cur = video.currentTime || 0;
+        let maxEnd = 0;
+        for (let i = 0; i < video.buffered.length; i++) {
+          const s = video.buffered.start(i);
+          const e = video.buffered.end(i);
+          if (cur >= s - 1 && e > maxEnd) maxEnd = e;
+          else if (e > maxEnd && i === video.buffered.length - 1) maxEnd = e;
+        }
+        const pct = Math.max(0, Math.min(100, (maxEnd / dur) * 100));
+        fill.style.width = `${pct.toFixed(1)}%`;
+      } catch {}
+    },
+
+    toggleFullscreen() {
+      const modal = $('#player-modal');
+      if (!document.fullscreenElement) {
+        modal?.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    },
+
+    init() {
+      if (this.bound) return;
+      this.bound = true;
+
+      const video = $('#video-player');
+      const modal = $('#player-modal');
+      const stage = $('#player-stage');
+      const seek = $('#player-seek');
+      const vol = $('#player-vol');
+
+      const savedVol = parseFloat(localStorage.getItem(VOLUME_KEY));
+      if (!Number.isNaN(savedVol) && savedVol >= 0 && savedVol <= 1) {
+        video.volume = savedVol;
+        vol.value = String(savedVol);
+      }
+
+      $('#player-close-btn').addEventListener('click', () => this.close());
+      $('#player-close-err-btn')?.addEventListener('click', () => this.close());
+      $('#player-play-btn').addEventListener('click', () => {
+        this.togglePlay();
+        this.showControls();
+      });
+      $('#player-center-play').addEventListener('click', () => {
+        this.togglePlay();
+        this.showControls();
+      });
+      video.addEventListener('click', () => {
+        this.togglePlay();
+        this.showControls();
+      });
+      stage?.addEventListener('dblclick', (e) => {
+        if (e.target.closest('.player-controls, .player-header, .player-overlay')) return;
+        this.toggleFullscreen();
+      });
+      stage?.addEventListener('mousemove', () => this.showControls());
+      stage?.addEventListener('touchstart', () => this.showControls(), { passive: true });
+
+      $('#player-back10-btn').addEventListener('click', () => {
+        video.currentTime = Math.max(0, (video.currentTime || 0) - 10);
+        this.showControls();
+      });
+      $('#player-fwd10-btn').addEventListener('click', () => {
+        const dur = Number.isFinite(video.duration) ? video.duration : Infinity;
+        video.currentTime = Math.min(dur, (video.currentTime || 0) + 10);
+        this.showControls();
+      });
+
+      $('#player-mute-btn').addEventListener('click', () => {
+        video.muted = !video.muted;
+        this.updateVolumeIcon();
+        this.showControls();
+      });
+
+      vol.addEventListener('input', () => {
+        const v = parseFloat(vol.value);
+        video.volume = v;
+        video.muted = v <= 0;
+        localStorage.setItem(VOLUME_KEY, String(v));
+        this.updateVolumeIcon();
+        this.showControls();
+      });
+
+      seek.addEventListener('input', () => {
+        this.isSeeking = true;
+        this.showControls(false);
+        if (Number.isFinite(video.duration) && video.duration > 0) {
+          const targetTime = (parseFloat(seek.value) / 100) * video.duration;
+          $('#player-time-cur').textContent = formatTime(targetTime);
+        }
+      });
+
+      seek.addEventListener('change', () => {
+        this.isSeeking = false;
+        if (Number.isFinite(video.duration) && video.duration > 0) {
+          video.currentTime = (parseFloat(seek.value) / 100) * video.duration;
+        }
+        this.showControls();
+      });
+
+      $('#player-speed-select').addEventListener('change', (e) => {
+        video.playbackRate = parseFloat(e.target.value) || 1;
+        this.showControls();
+      });
+
+      $('#player-fullscreen-btn').addEventListener('click', () => {
+        this.toggleFullscreen();
+        this.showControls();
+      });
+
+      $('#player-episode-select')?.addEventListener('change', (e) => {
+        const idx = parseInt(e.target.value, 10);
+        if (!Number.isNaN(idx) && this.servers[idx]) {
+          this.loadServerAt(idx);
+        }
+      });
+
+      // Subtitles handling (WebVTT + Local .vtt/.srt converter)
+      $('#player-sub-select').addEventListener('change', (e) => {
+        const val = e.target.value;
+        if (val === 'custom') {
+          $('#player-sub-file').click();
+          return;
+        }
+        this.applySubtitleMode(val);
+      });
+
+      $('#player-sub-file').addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) {
+          $('#player-sub-select').value = 'off';
+          this.applySubtitleMode('off');
+          return;
+        }
+        const text = await file.text();
+        const vttText = file.name.toLowerCase().endsWith('.srt')
+          ? 'WEBVTT\n\n' + text.replace(/\r+/g, '').replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')
+          : text;
+
+        if (this.subObjectUrl) URL.revokeObjectURL(this.subObjectUrl);
+        this.subObjectUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }));
+        const track = $('#player-vtt-track');
+        track.src = this.subObjectUrl;
+        this.applySubtitleMode('en');
+        showToast(`Loaded subtitle: ${file.name}`);
+      });
+
+      // Native video lifecycle events
+      video.addEventListener('loadstart', () => {
+        this.showLoading('Connecting to HDHub4u server...');
+        this.showControls(false);
+      });
+      video.addEventListener('waiting', () => {
+        this.showLoading('Buffering...');
+        this.showControls(false);
+      });
+      video.addEventListener('playing', () => {
+        this.hideLoading();
+        $('#player-center-play').hidden = true;
+        this.updatePlayIcon(false);
+        this.showControls();
+      });
+      video.addEventListener('canplay', () => this.hideLoading());
+      video.addEventListener('canplaythrough', () => this.hideLoading());
+      video.addEventListener('progress', () => this.updateBufferBar());
+      video.addEventListener('pause', () => {
+        this.updatePlayIcon(true);
+        this.showControls(false);
+      });
+      video.addEventListener('play', () => {
+        $('#player-center-play').hidden = true;
+        this.updatePlayIcon(false);
+        this.showControls();
+      });
+      video.addEventListener('timeupdate', () => {
+        if (!video.paused && video.readyState >= 3) {
+          this.hideLoading();
+        }
+        const cur = video.currentTime || 0;
+        const dur = Number.isFinite(video.duration) ? video.duration : 0;
+        $('#player-time-cur').textContent = formatTime(cur);
+        $('#player-time-dur').textContent = formatTime(dur);
+        if (!this.isSeeking && dur > 0) {
+          seek.value = String((cur / dur) * 100);
+        }
+        this.updateBufferBar();
+      });
+
+      // Keyboard shortcuts when player is open
+      document.addEventListener('keydown', (e) => {
+        if (modal.hidden) return;
+        if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+
+        this.showControls();
+        if (e.key === 'Escape') {
+          this.close();
+        } else if (e.key === ' ' || e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          this.togglePlay();
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          video.currentTime = Math.max(0, (video.currentTime || 0) - 10);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          video.currentTime = Math.min(video.duration || Infinity, (video.currentTime || 0) + 10);
+        } else if (e.key.toLowerCase() === 'm') {
+          video.muted = !video.muted;
+          this.updateVolumeIcon();
+        } else if (e.key.toLowerCase() === 'f') {
+          this.toggleFullscreen();
+        }
+      });
+    },
+
+    togglePlay() {
+      const video = $('#video-player');
+      if (video.paused) {
+        video.play().catch(() => {
+          $('#player-center-play').hidden = false;
+        });
+      } else {
+        video.pause();
+      }
+    },
+
+    updatePlayIcon(isPaused) {
+      const icon = $('#player-play-icon');
+      if (!icon) return;
+      icon.innerHTML = isPaused
+        ? '<path d="M8 5v14l11-7z"/>'
+        : '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
+    },
+
+    updateVolumeIcon() {
+      const video = $('#video-player');
+      const icon = $('#player-vol-icon');
+      if (!icon) return;
+      if (video.muted || video.volume === 0) {
+        icon.innerHTML =
+          '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>' +
+          '<line x1="23" y1="9" x2="17" y2="15"></line>' +
+          '<line x1="17" y1="9" x2="23" y2="15"></line>';
+      } else {
+        icon.innerHTML =
+          '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>' +
+          '<path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"></path>';
+      }
+    },
+
+    showLoading(msg = 'Loading...') {
+      $('#player-loading-text').textContent = msg;
+      $('#player-loading').hidden = false;
+      $('#player-error').hidden = true;
+      this.showControls(false);
+    },
+
+    hideLoading() {
+      $('#player-loading').hidden = true;
+      this.showControls();
+    },
+
+    showError(msg, onRetry) {
+      this.hideLoading();
+      $('#player-error-text').textContent = msg;
+      $('#player-error').hidden = false;
+      $('#player-retry-btn').onclick = onRetry;
+      this.showControls(false);
+    },
+
+    applySubtitleMode(mode) {
+      const video = $('#video-player');
+      const track = $('#player-vtt-track');
+      if (mode === 'off') {
+        for (let i = 0; i < video.textTracks.length; i++) {
+          video.textTracks[i].mode = 'disabled';
+        }
+        return;
+      }
+
+      if (!track.src && this.currentMovie) {
+        const key = this.currentMovie.id || this.currentMovie.slug || '1';
+        track.src = `${API_BASE}/api/stream/subtitles/${encodeURIComponent(key)}`;
+      }
+      for (let i = 0; i < video.textTracks.length; i++) {
+        video.textTracks[i].mode = 'showing';
+      }
+    },
+
+    setupQualityMenu(hls) {
+      const sel = $('#player-quality-select');
+      if (!hls || !hls.levels || hls.levels.length <= 1) {
+        sel.hidden = true;
+        return;
+      }
+      sel.innerHTML = '<option value="-1">Quality: Auto</option>';
+      const seen = new Set();
+      hls.levels.forEach((lvl, idx) => {
+        const label = lvl.height ? `${lvl.height}p` : `Level ${idx + 1}`;
+        if (seen.has(label)) return;
+        seen.add(label);
+        const opt = document.createElement('option');
+        opt.value = String(idx);
+        opt.textContent = label;
+        sel.appendChild(opt);
+      });
+      sel.hidden = false;
+      sel.onchange = () => {
+        hls.currentLevel = parseInt(sel.value, 10);
+      };
+    },
+
+    setupAudioMenu(hls, video) {
+      const sel = $('#player-audio-select');
+      if (hls && hls.audioTracks && hls.audioTracks.length > 1) {
+        sel.innerHTML = '';
+        hls.audioTracks.forEach((t, idx) => {
+          const opt = document.createElement('option');
+          opt.value = String(idx);
+          opt.textContent = `Audio: ${t.name || t.lang || `Track ${idx + 1}`}`;
+          if (idx === hls.audioTrack) opt.selected = true;
+          sel.appendChild(opt);
+        });
+        sel.hidden = false;
+        sel.onchange = () => {
+          hls.audioTrack = parseInt(sel.value, 10);
+        };
+        return;
+      }
+
+      if (video && video.audioTracks && video.audioTracks.length > 1) {
+        sel.innerHTML = '';
+        for (let i = 0; i < video.audioTracks.length; i++) {
+          const t = video.audioTracks[i];
+          const opt = document.createElement('option');
+          opt.value = String(i);
+          opt.textContent = `Audio: ${t.label || t.language || `Track ${i + 1}`}`;
+          if (t.enabled) opt.selected = true;
+          sel.appendChild(opt);
+        }
+        sel.hidden = false;
+        sel.onchange = () => {
+          const idx = parseInt(sel.value, 10);
+          for (let i = 0; i < video.audioTracks.length; i++) {
+            video.audioTracks[i].enabled = i === idx;
+          }
+        };
+        return;
+      }
+
+      sel.hidden = true;
+    },
+
+    stopWatchdog() {
+      if (this.watchdogTimer) {
+        clearInterval(this.watchdogTimer);
+        this.watchdogTimer = null;
+      }
+    },
+
+    startWatchdog() {
+      this.stopWatchdog();
+      const video = $('#video-player');
+      let lastTime = video ? video.currentTime : 0;
+      let stallTicks = 0;
+      let continuousStallTicks = 0;
+
+      this.watchdogTimer = setInterval(() => {
+        if (!video || $('#player-modal').hidden || video.paused || video.ended || video.seeking) {
+          lastTime = video ? video.currentTime : 0;
+          stallTicks = 0;
+          continuousStallTicks = 0;
+          return;
+        }
+
+        const cur = video.currentTime || 0;
+        if (Math.abs(cur - lastTime) < 0.04) {
+          stallTicks++;
+          continuousStallTicks++;
+          // Check if there is a buffered segment slightly ahead of a timestamp gap
+          try {
+            for (let i = 0; i < video.buffered.length; i++) {
+              const start = video.buffered.start(i);
+              const end = video.buffered.end(i);
+              if (start > cur && start - cur <= 1.8 && end > start + 0.5) {
+                video.currentTime = start + 0.05;
+                stallTicks = 0;
+                continuousStallTicks = 0;
+                return;
+              }
+            }
+          } catch {}
+
+          // After ~2.25s stuck in playback, nudge or step down quality to resume fast on the same stream
+          if (stallTicks >= 3) {
+            if (this.hls) {
+              if (this.hls.autoLevelEnabled && this.hls.currentLevel > 0) {
+                this.hls.nextAutoLevel = 0;
+              }
+              this.hls.startLoad(Math.max(0, cur));
+            } else if (video.readyState >= 2) {
+              video.currentTime = cur + 0.08;
+              video.play().catch(() => {});
+            }
+            stallTicks = 0;
+          }
+
+          if (continuousStallTicks >= 16) {
+            continuousStallTicks = 0;
+            if (this.hls) {
+              this.hls.recoverMediaError();
+              this.hls.startLoad(Math.max(0, cur));
+            }
+          }
+        } else {
+          lastTime = cur;
+          stallTicks = 0;
+          continuousStallTicks = 0;
+        }
+      }, 750);
+    },
+
+    cleanupMedia() {
+      this.stopWatchdog();
+      const video = $('#video-player');
+      if (this.hls) {
+        this.hls.destroy();
+        this.hls = null;
+      }
+      if (this.activeObjectUrl) {
+        URL.revokeObjectURL(this.activeObjectUrl);
+        this.activeObjectUrl = null;
+      }
+      if (video) {
+        video.onloadedmetadata = null;
+        video.onerror = null;
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+      }
+      $('#player-quality-select').hidden = true;
+      $('#player-audio-select').hidden = true;
+      $('#player-center-play').hidden = true;
+      $('#player-error').hidden = true;
+      $('#player-time-cur').textContent = '0:00';
+      $('#player-time-dur').textContent = '0:00';
+      $('#player-seek').value = '0';
+    },
+
+    openModal(movieTitle, badgeText = '') {
+      this.init();
+      const modal = $('#player-modal');
+      $('#player-title').textContent = movieTitle || 'Now Playing';
+      $('#player-quality-badge').textContent = badgeText;
+      $('#player-quality-badge').hidden = !badgeText;
+      const serverTag = $('#player-server-tag');
+      if (serverTag) serverTag.textContent = 'HDHub4u Direct';
+      const bufFill = $('#player-buffer-fill');
+      if (bufFill) bufFill.style.width = '0%';
+      modal.hidden = false;
+      this.showControls(false);
+      document.body.style.overflow = 'hidden';
+    },
+
+    close() {
+      clearTimeout(this.controlsHideTimer);
+      this.controlsHideTimer = null;
+      this.cleanupMedia();
+      if (this.subObjectUrl) {
+        URL.revokeObjectURL(this.subObjectUrl);
+        this.subObjectUrl = null;
+      }
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+      const modal = $('#player-modal');
+      if (modal) {
+        modal.classList.remove('is-controls-visible');
+        modal.hidden = true;
+      }
+      document.body.style.overflow = '';
+    },
+
+    isHlsSource(urlStr, streamType = '') {
+      if (streamType === 'mp4') return false;
+      const raw = String(urlStr || '');
+      let checkTarget = raw;
+      const proxyMatch = raw.match(/[?&]url=([^&]+)/i);
+      if (proxyMatch) {
+        try { checkTarget = decodeURIComponent(proxyMatch[1]); } catch {}
+      }
+      const lower = checkTarget.toLowerCase();
+      if (/\.(mp4|mkv|webm|mov)(\?|$)/i.test(lower) || /action=watch|multidownload/i.test(lower)) {
+        return false;
+      }
+      return (
+        lower.includes('.m3u8') ||
+        lower.includes('master.txt') ||
+        lower.includes('.urlset') ||
+        lower.includes('mpegurl') ||
+        lower.includes('/range/') ||
+        lower.includes('/hls')
+      );
+    },
+
+    playUrl(streamUrl, { badge = '', streamType = '', customHlsLoader = null, onRetry = null, resumeTime = 0 } = {}) {
+      this.cleanupMedia();
+      const video = $('#video-player');
+      const badgeEl = $('#player-quality-badge');
+      if (badge) {
+        badgeEl.textContent = badge;
+        badgeEl.hidden = false;
+      }
+
+      const needHls = Boolean(customHlsLoader) || this.isHlsSource(streamUrl, streamType);
+      const speedSel = $('#player-speed-select');
+      const targetRate = parseFloat(speedSel.value) || 1;
+
+      if (!needHls) {
+        // Direct native HTML5 video playback (MP4 / WebM / local blob)
+        video.src = streamUrl;
+        video.preload = 'auto';
+        video.playbackRate = targetRate;
+
+        video.onloadedmetadata = () => {
+          this.hideLoading();
+          if (resumeTime > 2 && Number.isFinite(video.duration) && resumeTime < video.duration - 2) {
+            video.currentTime = resumeTime;
+          }
+          this.setupAudioMenu(null, video);
+          this.startWatchdog();
+          video.play().catch(() => {
+            $('#player-center-play').hidden = false;
+          });
+        };
+
+        video.onerror = () => {
+          this.showError('Playback error on HDHub4u stream.', onRetry || (() => this.playUrl(streamUrl)));
+        };
+        return;
+      }
+
+      // Use HLS.js only when required for HLS streams
+      if (typeof Hls !== 'undefined' && Hls.isSupported()) {
+        const hlsOpts = {
+          enableWorker: true,
+          lowLatencyMode: false,
+          startLevel: -1,
+          autoStartLoad: true,
+          startPosition: resumeTime > 2 ? resumeTime : -1,
+          startFragPrefetch: true,
+          capLevelToPlayerSize: true,
+          progressive: true,
+          abrEwmaDefaultEstimate: 650000,
+          abrEwmaFastVoD: 4,
+          abrEwmaSlowVoD: 12,
+          abrBandWidthFactor: 0.7,
+          abrBandWidthUpFactor: 0.45,
+          abrMaxWithRealBitrate: true,
+          maxBufferLength: 30,
+          maxMaxBufferLength: 60,
+          maxBufferSize: 60 * 1024 * 1024,
+          backBufferLength: 20,
+          maxBufferHole: 0.5,
+          maxSeekHole: 2.0,
+          nudgeOffset: 0.15,
+          nudgeMaxRetry: 8,
+          fragLoadPolicy: {
+            default: {
+              maxTimeToFirstByteMs: 8500,
+              maxLoadTimeMs: 65000,
+              timeoutRetry: { maxNumRetry: 3, retryDelayMs: 400, maxRetryDelayMs: 3000 },
+              errorRetry: { maxNumRetry: 4, retryDelayMs: 400, maxRetryDelayMs: 3000 }
+            }
+          },
+          manifestLoadPolicy: {
+            default: {
+              maxTimeToFirstByteMs: 8000,
+              maxLoadTimeMs: 15000,
+              timeoutRetry: { maxNumRetry: 3, retryDelayMs: 400, maxRetryDelayMs: 2500 },
+              errorRetry: { maxNumRetry: 3, retryDelayMs: 400, maxRetryDelayMs: 2500 }
+            }
+          },
+          playlistLoadPolicy: {
+            default: {
+              maxTimeToFirstByteMs: 8000,
+              maxLoadTimeMs: 15000,
+              timeoutRetry: { maxNumRetry: 3, retryDelayMs: 400, maxRetryDelayMs: 2500 },
+              errorRetry: { maxNumRetry: 3, retryDelayMs: 400, maxRetryDelayMs: 2500 }
+            }
+          }
+        };
+        if (customHlsLoader) {
+          hlsOpts.loader = customHlsLoader;
+        }
+
+        const hls = new Hls(hlsOpts);
+        this.hls = hls;
+        hls.loadSource(streamUrl);
+        hls.attachMedia(video);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          this.hideLoading();
+          video.playbackRate = targetRate;
+          if (resumeTime > 2) {
+            try { video.currentTime = resumeTime; } catch {}
+          }
+          this.setupQualityMenu(hls);
+          this.setupAudioMenu(hls, video);
+          this.startWatchdog();
+          video.play().catch(() => {
+            $('#player-center-play').hidden = false;
+          });
+        });
+
+        hls.on(Hls.Events.LEVEL_SWITCHED, (_, data) => {
+          const lvl = hls.levels[data.level];
+          if (lvl && lvl.height) {
+            badgeEl.textContent = `${lvl.height}p`;
+            badgeEl.hidden = false;
+          }
+        });
+
+        let recovered = 0;
+        let fragStallCount = 0;
+        let lastFragTimeoutDownshift = 0;
+        let failoverTriggered = false;
+
+        hls.on(Hls.Events.FRAG_BUFFERED, () => {
+          recovered = 0;
+          fragStallCount = 0;
+          this.hideLoading();
+        });
+
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (failoverTriggered) return;
+
+          if (!data.fatal) {
+            if (data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR) {
+              try {
+                const cur = video.currentTime || 0;
+                for (let i = 0; i < video.buffered.length; i++) {
+                  const start = video.buffered.start(i);
+                  if (start > cur && start - cur <= 1.8) {
+                    video.currentTime = start + 0.05;
+                    return;
+                  }
+                }
+              } catch {}
+              fragStallCount++;
+            } else if (
+              data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT ||
+              data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR
+            ) {
+              fragStallCount++;
+              if (
+                hls.autoLevelEnabled &&
+                hls.currentLevel > 0 &&
+                Date.now() - lastFragTimeoutDownshift > 5000
+              ) {
+                lastFragTimeoutDownshift = Date.now();
+                hls.nextAutoLevel = 0;
+              }
+            } else if (data.details === Hls.ErrorDetails.BUFFER_FULL_ERROR) {
+              hls.config.maxBufferLength = Math.max(15, Math.floor(hls.config.maxBufferLength / 2));
+            }
+
+            if (fragStallCount >= 4 && hls.autoLevelEnabled && hls.currentLevel > 0) {
+              hls.nextAutoLevel = 0;
+              fragStallCount = 0;
+            }
+            return;
+          }
+
+          if (recovered < 3 && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            recovered++;
+            if (hls.autoLevelEnabled && hls.currentLevel > 0) {
+              hls.nextAutoLevel = 0;
+            }
+            hls.startLoad();
+          } else if (recovered < 3 && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+            recovered++;
+            hls.recoverMediaError();
+          } else {
+            this.cleanupMedia();
+            this.showError('HDHub4u stream playback failed or timed out.', onRetry || (() => this.playUrl(streamUrl)));
+          }
+        });
+      } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = streamUrl;
+        video.onloadedmetadata = () => {
+          this.hideLoading();
+          if (resumeTime > 2 && Number.isFinite(video.duration) && resumeTime < video.duration - 2) {
+            video.currentTime = resumeTime;
+          }
+          video.play().catch(() => {
+            $('#player-center-play').hidden = false;
+          });
+        };
+        video.onerror = () => {
+          this.showError('Native HLS playback failed on HDHub4u stream.', onRetry || (() => this.playUrl(streamUrl)));
+        };
+      } else {
+        this.showError('HLS playback is not supported in this browser.', onRetry || (() => {}));
+      }
+    },
+
+    loadServerAt(idx, resumeTime = 0) {
+      const server = this.servers[idx];
+      if (!server) return;
+      this.currentServerIdx = idx;
+      const epSel = $('#player-episode-select');
+      if (epSel && !epSel.hidden) epSel.value = String(idx);
+
+      const serverTag = $('#player-server-tag');
+      if (serverTag) {
+        serverTag.textContent = this.isSeries && server.name
+          ? `HDHub4u • ${server.name}`
+          : 'HDHub4u Direct';
+      }
+
+      this.showLoading(`Loading ${this.isSeries ? (server.name || 'Episode') : 'HDHub4u Server'}...`);
+      const url = server.proxy_m3u8
+        ? `${API_BASE}${server.proxy_m3u8}`
+        : server.direct_m3u8;
+
+      this.playUrl(url, {
+        badge: this.isSeries ? (server.name || 'HD Stream') : 'HDHub4u Server',
+        streamType: server.stream_type || '',
+        resumeTime,
+        onRetry: () => this.loadServerAt(idx, resumeTime)
+      });
+    }
+  };
+
+  async function resolveMovieStreams(movie) {
+    const slug = movie.slug || movie.id;
+    const title = movie.title || '';
+    const cacheKey = `streams_${normalizeMovieKey(slug || title)}`;
+
+    const data = await apiGet(
+      `/api/streams?url=${encodeURIComponent(slug)}&title=${encodeURIComponent(title)}`,
+      { timeout: 28000, cacheKey }
+    );
+
+    const rawServers = Array.isArray(data?.servers) ? data.servers : [];
+    const valid = rawServers.filter((s) => s.direct_m3u8 && !s.direct_m3u8.includes('/api/downloads/stream'));
+
+    if (valid.length === 0 && data?.primary_m3u8 && !data.primary_m3u8.includes('/api/downloads/stream')) {
+      valid.push({
+        name: 'HDHub4u Server',
+        direct_m3u8: data.primary_m3u8,
+        proxy_m3u8: data.primary_proxy_m3u8 || `/api/proxy?url=${encodeURIComponent(data.primary_m3u8)}`,
+        referer: data.primary_referer || ''
+      });
+    }
+
+    if (valid.length === 0) {
+      responseCache.delete(cacheKey);
+    }
+
+    return {
+      servers: valid,
+      mediaType: data?.media_type || movie.media_type || 'movie',
+      downloadLinks: Array.isArray(data?.download_links) ? data.download_links : []
+    };
+  }
+
+  async function playFromScraper(movie, preferredIdx = 0) {
+    if (!movie) return;
+    Player.currentMovie = movie;
+    Player.servers = [];
+    Player.currentServerIdx = 0;
+    Player.isSeries = movie.media_type === 'tv';
+
+    const epSel = $('#player-episode-select');
+    if (epSel) {
+      epSel.hidden = true;
+      epSel.innerHTML = '';
+    }
+
+    // Reset subtitle track for new movie
+    const track = $('#player-vtt-track');
+    track.removeAttribute('src');
+    const subSel = $('#player-sub-select');
+    subSel.value = 'off';
+
+    Player.openModal(movie.title, 'HDHub4u');
+    Player.showLoading(`Connecting to HDHub4u server for "${movie.title}"...`);
+
+    try {
+      const resolved = await resolveMovieStreams(movie);
+      if (!resolved.servers.length) {
+        const msg = 'No direct playable stream is currently available on HDHub4u for this title.';
+        Player.showError(msg, () => playFromScraper(movie, preferredIdx));
+        return;
+      }
+
+      const isSeries = resolved.mediaType === 'tv' || movie.media_type === 'tv';
+      Player.isSeries = isSeries;
+      // Strict Single-Server Rule: movies get 1 verified HDHub4u server; Web Series expose episodes
+      Player.servers = isSeries ? resolved.servers : resolved.servers.slice(0, 1);
+
+      if (isSeries && Player.servers.length > 1 && epSel) {
+        Player.servers.forEach((s, i) => {
+          const opt = document.createElement('option');
+          opt.value = String(i);
+          opt.textContent = s.name || `Episode ${i + 1}`;
+          epSel.appendChild(opt);
+        });
+        epSel.hidden = false;
+      }
+
+      const startIdx = Math.min(preferredIdx, Player.servers.length - 1);
+      Player.loadServerAt(startIdx);
+    } catch (err) {
+      Player.showError(
+        `Could not connect to HDHub4u: ${err.message}`,
+        () => playFromScraper(movie, preferredIdx)
+      );
+    }
+  }
+
+  // ========================================================================
+  // OFFLINE DOWNLOAD MANAGER (INDEXEDDB APPLICATION-PRIVATE STORAGE)
+  // Supports both Range-resumable MP4 files AND HLS (.m3u8) streams!
+  // ========================================================================
+  const IDB_NAME = 'CO3XOfflineDB';
+  const IDB_VERSION = 1;
+  const META_STORE = 'downloads_meta';
+  const CHUNK_STORE = 'media_chunks';
+
+  const OfflineDB = {
+    promise: null,
+
+    open() {
+      if (this.promise) return this.promise;
+      this.promise = new Promise((resolve, reject) => {
+        const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(META_STORE)) {
+            db.createObjectStore(META_STORE, { keyPath: 'id' });
+          }
+          if (!db.objectStoreNames.contains(CHUNK_STORE)) {
+            const store = db.createObjectStore(CHUNK_STORE, { keyPath: 'id' });
+            store.createIndex('byDownloadId', 'downloadId', { unique: false });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      return this.promise;
+    },
+
+    async putMeta(record) {
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(META_STORE, 'readwrite');
+        tx.objectStore(META_STORE).put(record);
+        tx.oncomplete = () => resolve(record);
+        tx.onerror = () => reject(tx.error);
+      });
+    },
+
+    async getAllMeta() {
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(META_STORE, 'readonly');
+        const req = tx.objectStore(META_STORE).getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      });
+    },
+
+    async putChunk(chunkRecord) {
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(CHUNK_STORE, 'readwrite');
+        tx.objectStore(CHUNK_STORE).put(chunkRecord);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    },
+
+    async getChunk(id) {
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(CHUNK_STORE, 'readonly');
+        const req = tx.objectStore(CHUNK_STORE).get(id);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+    },
+
+    async getChunksForDownload(downloadId) {
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(CHUNK_STORE, 'readonly');
+        const idx = tx.objectStore(CHUNK_STORE).index('byDownloadId');
+        const req = idx.getAll(downloadId);
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error);
+      });
+    },
+
+    async deleteDownloadData(downloadId) {
+      const db = await this.open();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction([META_STORE, CHUNK_STORE], 'readwrite');
+        tx.objectStore(META_STORE).delete(downloadId);
+
+        const chunkStore = tx.objectStore(CHUNK_STORE);
+        const idx = chunkStore.index('byDownloadId');
+        const cursorReq = idx.openKeyCursor(IDBKeyRange.only(downloadId));
+        cursorReq.onsuccess = (e) => {
+          const cursor = e.target.result;
+          if (cursor) {
+            chunkStore.delete(cursor.primaryKey);
+            cursor.continue();
+          }
+        };
+
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+  };
+
+  function createOfflineHlsLoader(downloadId, offlinePlaylistText) {
+    if (typeof Hls === 'undefined') return null;
+    const BaseLoader = Hls.DefaultConfig.loader;
+
+    return class OfflineHlsLoader extends BaseLoader {
+      load(context, config, callbacks) {
+        const urlStr = context.url || '';
+        if (!urlStr.startsWith('co3x-offline://')) {
+          super.load(context, config, callbacks);
+          return;
+        }
+
+        const now = performance.now();
+        if (urlStr === 'co3x-offline://playlist.m3u8') {
+          this.stats.loading = { start: now, first: now, end: now };
+          this.stats.loaded = offlinePlaylistText.length;
+          this.stats.total = offlinePlaylistText.length;
+          setTimeout(() => {
+            callbacks.onSuccess(
+              { url: urlStr, data: offlinePlaylistText },
+              this.stats,
+              context,
+              null
+            );
+          }, 0);
+          return;
+        }
+
+        const chunkId = urlStr.replace('co3x-offline://chunk/', '');
+        OfflineDB.getChunk(chunkId)
+          .then((record) => {
+            if (!record || !record.buffer) {
+              callbacks.onError({ code: 404, text: 'Offline segment missing' }, context, null);
+              return;
+            }
+            const tEnd = performance.now();
+            this.stats.loading = { start: now, first: tEnd, end: tEnd };
+            this.stats.loaded = record.buffer.byteLength;
+            this.stats.total = record.buffer.byteLength;
+            callbacks.onSuccess(
+              { url: urlStr, data: record.buffer },
+              this.stats,
+              context,
+              null
+            );
+          })
+          .catch(() => {
+            callbacks.onError({ code: 500, text: 'Offline storage read failed' }, context, null);
+          });
+      }
+    };
+  }
+
+  function parseM3u8Variants(text, baseUrl) {
+    const lines = text.split(/\r?\n/);
+    const variants = [];
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line.startsWith('#EXT-X-STREAM-INF:')) continue;
+      const bwMatch = line.match(/BANDWIDTH=(\d+)/i);
+      const resMatch = line.match(/RESOLUTION=(\d+x\d+)/i);
+      const nextLine = (lines[i + 1] || '').trim();
+      if (nextLine && !nextLine.startsWith('#')) {
+        const abs = nextLine.startsWith('/') || nextLine.startsWith('http')
+          ? nextLine
+          : new URL(nextLine, baseUrl).href;
+        const height = resMatch ? resMatch[1].split('x')[1] + 'p' : '';
+        const bw = bwMatch ? parseInt(bwMatch[1], 10) : 0;
+        variants.push({
+          label: height || (bw ? `${Math.round(bw / 1000)} kbps` : `Stream ${variants.length + 1}`),
+          bandwidth: bw,
+          url: abs
+        });
+      }
+    }
+    return variants.sort((a, b) => b.bandwidth - a.bandwidth);
+  }
+
+  function parseM3u8Segments(text, baseUrl, downloadId) {
+    const lines = text.split(/\r?\n/);
+    const segmentTasks = [];
+    const offlineLines = [];
+    let segIdx = 0;
+
+    for (let i = 0; i < lines.length; i++) {
+      let line = lines[i].trim();
+      if (!line) {
+        offlineLines.push('');
+        continue;
+      }
+      if (line.startsWith('#EXT-X-KEY:')) {
+        const uriMatch = line.match(/URI="([^"]+)"/);
+        if (uriMatch) {
+          const absKey = uriMatch[1].startsWith('/') || uriMatch[1].startsWith('http')
+            ? uriMatch[1]
+            : new URL(uriMatch[1], baseUrl).href;
+          const chunkKey = `key_${segIdx}`;
+          segmentTasks.push({ kind: 'key', chunkKey, url: absKey });
+          line = line.replace(uriMatch[1], `co3x-offline://chunk/${downloadId}::${chunkKey}`);
+        }
+        offlineLines.push(line);
+        continue;
+      }
+      if (line.startsWith('#EXT-X-MAP:')) {
+        const uriMatch = line.match(/URI="([^"]+)"/);
+        if (uriMatch) {
+          const absMap = uriMatch[1].startsWith('/') || uriMatch[1].startsWith('http')
+            ? uriMatch[1]
+            : new URL(uriMatch[1], baseUrl).href;
+          const chunkKey = `map_${segIdx}`;
+          segmentTasks.push({ kind: 'map', chunkKey, url: absMap });
+          line = line.replace(uriMatch[1], `co3x-offline://chunk/${downloadId}::${chunkKey}`);
+        }
+        offlineLines.push(line);
+        continue;
+      }
+      if (line.startsWith('#')) {
+        offlineLines.push(line);
+        continue;
+      }
+
+      const absSeg = line.startsWith('/') || line.startsWith('http')
+        ? line
+        : new URL(line, baseUrl).href;
+      const chunkKey = `seg_${segIdx++}`;
+      segmentTasks.push({ kind: 'seg', chunkKey, url: absSeg });
+      offlineLines.push(`co3x-offline://chunk/${downloadId}::${chunkKey}`);
+    }
+
+    return {
+      segmentTasks,
+      offlinePlaylistText: offlineLines.join('\n')
+    };
+  }
+
+  const DownloadEngine = {
+    tasks: new Map(), // id -> task meta + runtime { abortController, speedBps }
+    initialized: false,
+
+    async init() {
+      if (this.initialized) return;
+      this.initialized = true;
+
+      try {
+        const saved = await OfflineDB.getAllMeta();
+        for (const item of saved) {
+          // Any interrupted download on restart becomes paused so user can resume cleanly
+          if (item.status === 'downloading') {
+            item.status = 'paused';
+            item.speedBps = 0;
+            await OfflineDB.putMeta(item);
+          }
+          this.tasks.set(item.id, {
+            ...item,
+            speedBps: 0,
+            abortController: null
+          });
+        }
+      } catch (err) {
+        console.warn('OfflineDB init warning:', err);
+      }
+
+      this.updateNavBadges();
+      if (state.currentPage === 'downloads') {
+        this.renderDashboard();
+      }
+    },
+
+    findDuplicate(movieKey, quality) {
+      const targetId = `${movieKey}::${quality}`;
+      if (this.tasks.has(targetId)) return this.tasks.get(targetId);
+      for (const task of this.tasks.values()) {
+        if (task.movieKey === movieKey && task.quality === quality) {
+          return task;
+        }
+      }
+      return null;
+    },
+
+    async startHlsDownload(movie, playlistUrl, qualityLabel = 'HD') {
+      await this.init();
+      const movieKey = normalizeMovieKey(movie);
+      const dup = this.findDuplicate(movieKey, qualityLabel);
+      if (dup) {
+        if (dup.status === 'completed') {
+          showToast(`"${movie.title}" (${qualityLabel}) is already downloaded.`);
+          return;
+        }
+        if (dup.status === 'downloading') {
+          showToast(`"${movie.title}" (${qualityLabel}) is already downloading.`);
+          return;
+        }
+        if (dup.status === 'paused' || dup.status === 'failed') {
+          this.resume(dup.id);
+          return;
+        }
+      }
+
+      const id = `${movieKey}::${qualityLabel}`;
+      const task = {
+        id,
+        movieKey,
+        slug: movie.slug || movie.id,
+        title: movie.title,
+        poster: movie.poster || '',
+        quality: qualityLabel,
+        kind: 'hls',
+        streamUrl: playlistUrl,
+        status: 'downloading',
+        downloadedBytes: 0,
+        totalBytes: 0,
+        progress: 0,
+        speedBps: 0,
+        completedSegments: 0,
+        totalSegments: 0,
+        segmentTasks: null,
+        offlinePlaylistText: '',
+        errorMessage: '',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        abortController: null
+      };
+
+      this.tasks.set(id, task);
+      await OfflineDB.putMeta(this.stripRuntime(task));
+      this.updateNavBadges();
+      this.renderDashboard();
+      showToast(`Started downloading "${movie.title}" (${qualityLabel})`);
+      this.runHlsTask(task);
+    },
+
+    async startDirectFileDownload(movie, fileUrl, qualityLabel = 'HD') {
+      await this.init();
+      const movieKey = normalizeMovieKey(movie);
+      const dup = this.findDuplicate(movieKey, qualityLabel);
+      if (dup) {
+        if (dup.status === 'completed') {
+          showToast(`"${movie.title}" (${qualityLabel}) is already downloaded.`);
+          return;
+        }
+        if (dup.status === 'downloading') {
+          showToast(`"${movie.title}" (${qualityLabel}) is already downloading.`);
+          return;
+        }
+        if (dup.status === 'paused' || dup.status === 'failed') {
+          this.resume(dup.id);
+          return;
+        }
+      }
+
+      const proxiedUrl = fileUrl.startsWith('/api/')
+        ? `${API_BASE}${fileUrl}`
+        : `${API_BASE}/api/downloads/stream?url=${encodeURIComponent(fileUrl)}`;
+
+      const id = `${movieKey}::${qualityLabel}`;
+      const task = {
+        id,
+        movieKey,
+        slug: movie.slug || movie.id,
+        title: movie.title,
+        poster: movie.poster || '',
+        quality: qualityLabel,
+        kind: 'mp4',
+        streamUrl: proxiedUrl,
+        status: 'downloading',
+        downloadedBytes: 0,
+        totalBytes: 0,
+        progress: 0,
+        speedBps: 0,
+        partIndex: 0,
+        errorMessage: '',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        abortController: null
+      };
+
+      this.tasks.set(id, task);
+      await OfflineDB.putMeta(this.stripRuntime(task));
+      this.updateNavBadges();
+      this.renderDashboard();
+      showToast(`Started downloading "${movie.title}" (${qualityLabel})`);
+      this.runDirectFileTask(task);
+    },
+
+    stripRuntime(task) {
+      const { abortController, speedBps, ...meta } = task;
+      return meta;
+    },
+
+    async runHlsTask(task) {
+      const controller = new AbortController();
+      task.abortController = controller;
+      task.status = 'downloading';
+      task.errorMessage = '';
+      this.updateTaskRowUI(task);
+
+      try {
+        if (!task.segmentTasks || task.segmentTasks.length === 0) {
+          const res = await fetch(task.streamUrl, { signal: controller.signal });
+          if (!res.ok) throw new Error(`Playlist error HTTP ${res.status}`);
+          let text = await res.text();
+          let activeUrl = task.streamUrl;
+
+          // If master playlist, select best/matching variant automatically
+          const variants = parseM3u8Variants(text, new URL(activeUrl, window.location.origin).href);
+          if (variants.length > 0) {
+            const match = variants.find((v) => v.label === task.quality) || variants[0];
+            activeUrl = match.url.startsWith('/') ? `${API_BASE}${match.url}` : match.url;
+            const vRes = await fetch(activeUrl, { signal: controller.signal });
+            if (!vRes.ok) throw new Error(`Variant playlist HTTP ${vRes.status}`);
+            text = await vRes.text();
+          }
+
+          const parsed = parseM3u8Segments(text, new URL(activeUrl, window.location.origin).href, task.id);
+          if (parsed.segmentTasks.length === 0) {
+            throw new Error('No media segments found in stream playlist.');
+          }
+          task.segmentTasks = parsed.segmentTasks;
+          task.offlinePlaylistText = parsed.offlinePlaylistText;
+          task.totalSegments = parsed.segmentTasks.length;
+          await OfflineDB.putMeta(this.stripRuntime(task));
+        }
+
+        let windowStart = Date.now();
+        let windowBytes = 0;
+
+        for (let i = task.completedSegments; i < task.segmentTasks.length; i++) {
+          if (controller.signal.aborted) return;
+
+          const seg = task.segmentTasks[i];
+          const segUrl = seg.url.startsWith('/') ? `${API_BASE}${seg.url}` : seg.url;
+          const segRes = await fetch(segUrl, { signal: controller.signal });
+          if (!segRes.ok) {
+            throw new Error(`Segment ${i + 1} failed (HTTP ${segRes.status})`);
+          }
+
+          const buffer = await segRes.arrayBuffer();
+          await OfflineDB.putChunk({
+            id: `${task.id}::${seg.chunkKey}`,
+            downloadId: task.id,
+            index: i,
+            buffer
+          });
+
+          task.completedSegments = i + 1;
+          task.downloadedBytes += buffer.byteLength;
+          windowBytes += buffer.byteLength;
+
+          const avgSegSize = task.downloadedBytes / task.completedSegments;
+          task.totalBytes = Math.round(avgSegSize * task.totalSegments);
+          task.progress = Math.min(99, Math.round((task.completedSegments / task.totalSegments) * 100));
+
+          const elapsed = (Date.now() - windowStart) / 1000;
+          if (elapsed >= 0.45) {
+            task.speedBps = windowBytes / elapsed;
+            windowStart = Date.now();
+            windowBytes = 0;
+            task.updatedAt = Date.now();
+            await OfflineDB.putMeta(this.stripRuntime(task));
+            this.updateTaskRowUI(task);
+          }
+        }
+
+        task.status = 'completed';
+        task.progress = 100;
+        task.speedBps = 0;
+        task.totalBytes = task.downloadedBytes;
+        task.updatedAt = Date.now();
+        await OfflineDB.putMeta(this.stripRuntime(task));
+        this.updateNavBadges();
+        this.renderDashboard();
+        showToast(`Download complete: "${task.title}"`);
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+        task.status = 'failed';
+        task.speedBps = 0;
+        task.errorMessage = err.message || 'Network interruption';
+        task.updatedAt = Date.now();
+        await OfflineDB.putMeta(this.stripRuntime(task));
+        this.updateNavBadges();
+        this.renderDashboard();
+        showToast(`Download failed for "${task.title}": ${task.errorMessage}`);
+      }
+    },
+
+    async runDirectFileTask(task) {
+      const controller = new AbortController();
+      task.abortController = controller;
+      task.status = 'downloading';
+      task.errorMessage = '';
+      this.updateTaskRowUI(task);
+
+      const headers = {};
+      if (task.downloadedBytes > 0) {
+        headers.Range = `bytes=${task.downloadedBytes}-`;
+      }
+
+      try {
+        const res = await fetch(task.streamUrl, { headers, signal: controller.signal });
+        if (!res.ok && res.status !== 206) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+
+        // If server ignored Range and sent 200 full body, reset partial offset cleanly
+        if (res.status === 200 && task.downloadedBytes > 0) {
+          await OfflineDB.deleteDownloadData(task.id);
+          task.downloadedBytes = 0;
+          task.partIndex = 0;
+          await OfflineDB.putMeta(this.stripRuntime(task));
+        }
+
+        const contentRange = res.headers.get('content-range');
+        const contentLen = res.headers.get('content-length');
+        if (contentRange) {
+          const m = contentRange.match(/\/(\d+)/);
+          if (m) task.totalBytes = parseInt(m[1], 10);
+        } else if (contentLen && task.downloadedBytes === 0) {
+          task.totalBytes = parseInt(contentLen, 10);
+        }
+
+        const reader = res.body.getReader();
+        let bufferAcc = [];
+        let bufferAccBytes = 0;
+        const FLUSH_THRESHOLD = 1024 * 512; // Persist 512 KB chunks cleanly to IndexedDB
+        let speedStart = Date.now();
+        let speedBytes = 0;
+
+        const flushChunks = async () => {
+          if (bufferAccBytes === 0) return;
+          const merged = new Uint8Array(bufferAccBytes);
+          let offset = 0;
+          for (const part of bufferAcc) {
+            merged.set(part, offset);
+            offset += part.byteLength;
+          }
+          await OfflineDB.putChunk({
+            id: `${task.id}::part_${task.partIndex++}`,
+            downloadId: task.id,
+            index: task.partIndex,
+            buffer: merged.buffer
+          });
+          bufferAcc = [];
+          bufferAccBytes = 0;
+          await OfflineDB.putMeta(this.stripRuntime(task));
+        };
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          bufferAcc.push(value);
+          bufferAccBytes += value.byteLength;
+          task.downloadedBytes += value.byteLength;
+          speedBytes += value.byteLength;
+
+          if (task.totalBytes > 0) {
+            task.progress = Math.min(99, Math.round((task.downloadedBytes / task.totalBytes) * 100));
+          }
+
+          const elapsed = (Date.now() - speedStart) / 1000;
+          if (elapsed >= 0.45) {
+            task.speedBps = speedBytes / elapsed;
+            speedStart = Date.now();
+            speedBytes = 0;
+            this.updateTaskRowUI(task);
+          }
+
+          if (bufferAccBytes >= FLUSH_THRESHOLD) {
+            await flushChunks();
+          }
+        }
+
+        await flushChunks();
+
+        task.status = 'completed';
+        task.progress = 100;
+        task.speedBps = 0;
+        task.totalBytes = task.downloadedBytes;
+        task.updatedAt = Date.now();
+        await OfflineDB.putMeta(this.stripRuntime(task));
+        this.updateNavBadges();
+        this.renderDashboard();
+        showToast(`Download complete: "${task.title}"`);
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+        task.status = 'failed';
+        task.speedBps = 0;
+        task.errorMessage = err.message || 'Network error';
+        task.updatedAt = Date.now();
+        await OfflineDB.putMeta(this.stripRuntime(task));
+        this.updateNavBadges();
+        this.renderDashboard();
+        showToast(`Download failed for "${task.title}": ${task.errorMessage}`);
+      }
+    },
+
+    async pause(id) {
+      const task = this.tasks.get(id);
+      if (!task || task.status !== 'downloading') return;
+      if (task.abortController) {
+        task.abortController.abort();
+        task.abortController = null;
+      }
+      task.status = 'paused';
+      task.speedBps = 0;
+      task.updatedAt = Date.now();
+      await OfflineDB.putMeta(this.stripRuntime(task));
+      this.updateNavBadges();
+      this.renderDashboard();
+      showToast(`Paused "${task.title}"`);
+    },
+
+    resume(id) {
+      const task = this.tasks.get(id);
+      if (!task || task.status === 'completed' || task.status === 'downloading') return;
+      if (task.kind === 'hls') {
+        this.runHlsTask(task);
+      } else {
+        this.runDirectFileTask(task);
+      }
+      this.updateNavBadges();
+      this.renderDashboard();
+    },
+
+    async cancelOrDelete(id, isCancel = false) {
+      const task = this.tasks.get(id);
+      if (!task) return;
+      if (task.abortController) {
+        task.abortController.abort();
+        task.abortController = null;
+      }
+      this.tasks.delete(id);
+      await OfflineDB.deleteDownloadData(id);
+      this.updateNavBadges();
+      this.renderDashboard();
+      showToast(isCancel ? `Cancelled "${task.title}"` : `Deleted "${task.title}"`);
+    },
+
+    async clearCompleted() {
+      const toRemove = Array.from(this.tasks.values()).filter((t) => t.status === 'completed');
+      if (toRemove.length === 0) {
+        showToast('No completed downloads to clear.');
+        return;
+      }
+      for (const item of toRemove) {
+        this.tasks.delete(item.id);
+        await OfflineDB.deleteDownloadData(item.id);
+      }
+      this.updateNavBadges();
+      this.renderDashboard();
+      showToast(`Cleared ${toRemove.length} completed downloads.`);
+    },
+
+    async playOffline(id) {
+      const task = this.tasks.get(id);
+      if (!task || task.status !== 'completed') return;
+
+      Player.currentMovie = { id: task.slug, slug: task.slug, title: task.title };
+      Player.servers = [];
+      Player.openModal(`${task.title} (Offline)`, `${task.quality} • Offline`);
+      Player.showLoading('Loading from offline storage...');
+
+      try {
+        if (task.kind === 'hls') {
+          const Loader = createOfflineHlsLoader(task.id, task.offlinePlaylistText);
+          if (!Loader) {
+            Player.showError('HLS playback library unavailable for offline HLS.', () => this.playOffline(id));
+            return;
+          }
+          Player.playUrl('co3x-offline://playlist.m3u8', {
+            badge: `${task.quality} • Offline`,
+            customHlsLoader: Loader,
+            onRetry: () => this.playOffline(id)
+          });
+          return;
+        }
+
+        const chunks = await OfflineDB.getChunksForDownload(task.id);
+        chunks.sort((a, b) => (a.index || 0) - (b.index || 0));
+        if (chunks.length === 0) {
+          Player.showError('Offline video file not found in storage.', () => this.playOffline(id));
+          return;
+        }
+        const blob = new Blob(chunks.map((c) => c.buffer), { type: 'video/mp4' });
+        const objectUrl = URL.createObjectURL(blob);
+        Player.activeObjectUrl = objectUrl;
+        Player.playUrl(objectUrl, {
+          badge: `${task.quality} • Offline`,
+          onRetry: () => this.playOffline(id)
+        });
+      } catch (err) {
+        Player.showError(`Offline playback failed: ${err.message}`, () => this.playOffline(id));
+      }
+    },
+
+    updateNavBadges() {
+      let activeCount = 0;
+      this.tasks.forEach((t) => {
+        if (t.status === 'downloading') activeCount++;
+      });
+      const badge = $('#nav-dl-badge');
+      if (badge) {
+        badge.textContent = String(activeCount);
+        badge.hidden = activeCount === 0;
+      }
+    },
+
+    updateTaskRowUI(task) {
+      const row = document.getElementById(`dl-row-${task.id}`);
+      if (!row) {
+        if (state.currentPage === 'downloads') this.renderDashboard();
+        return;
+      }
+      const fill = row.querySelector('.dl-progress-fill');
+      if (fill) fill.style.width = `${task.progress}%`;
+      const pct = row.querySelector('.dl-pct');
+      if (pct) pct.textContent = `${task.progress}%`;
+      const sizeEl = row.querySelector('.dl-size');
+      if (sizeEl) {
+        sizeEl.textContent = task.totalBytes > 0
+          ? `${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)}`
+          : formatBytes(task.downloadedBytes);
+      }
+      const speedEl = row.querySelector('.dl-speed');
+      if (speedEl) {
+        speedEl.textContent = task.status === 'downloading' ? formatSpeed(task.speedBps) : '';
+      }
+    },
+
+    async updateStorageSummary() {
+      const el = $('#downloads-storage-info');
+      if (!el) return;
+      let usedByTasks = 0;
+      this.tasks.forEach((t) => { usedByTasks += (t.downloadedBytes || 0); });
+
+      if (navigator.storage?.estimate) {
+        try {
+          const est = await navigator.storage.estimate();
+          el.textContent = `${formatBytes(usedByTasks)} saved offline • ${formatBytes(est.usage || 0)} used of ${formatBytes(est.quota || 0)} browser quota`;
+          return;
+        } catch {}
+      }
+      el.textContent = `${formatBytes(usedByTasks)} saved in offline private storage`;
+    },
+
+    renderDashboard() {
+      if (state.currentPage !== 'downloads') return;
+
+      const all = Array.from(this.tasks.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      const counts = { all: all.length, downloading: 0, paused: 0, completed: 0, failed: 0 };
+      all.forEach((t) => {
+        if (counts[t.status] !== undefined) counts[t.status]++;
+      });
+
+      $('#stat-all').textContent = String(counts.all);
+      $('#stat-downloading').textContent = String(counts.downloading);
+      $('#stat-paused').textContent = String(counts.paused);
+      $('#stat-completed').textContent = String(counts.completed);
+      $('#stat-failed').textContent = String(counts.failed);
+
+      this.updateStorageSummary();
+
+      const filtered = state.dlFilter === 'all'
+        ? all
+        : all.filter((t) => t.status === state.dlFilter);
+
+      const listEl = $('#downloads-list');
+      const emptyEl = $('#downloads-empty');
+      listEl.innerHTML = '';
+
+      if (filtered.length === 0) {
+        emptyEl.hidden = false;
+        return;
+      }
+
+      emptyEl.hidden = true;
+      const frag = document.createDocumentFragment();
+
+      filtered.forEach((task) => {
+        const item = document.createElement('div');
+        item.className = 'dl-item';
+        item.id = `dl-row-${task.id}`;
+
+        const sizeStr = task.totalBytes > 0
+          ? `${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)}`
+          : (task.downloadedBytes > 0 ? formatBytes(task.downloadedBytes) : 'Calculating...');
+
+        const statusLabel = task.status.charAt(0).toUpperCase() + task.status.slice(1);
+
+        item.innerHTML = `
+          <img class="dl-item-poster" src="${escapeHtml(task.poster || POSTER_FALLBACK)}" alt="${escapeHtml(task.title)}" loading="lazy">
+          <div class="dl-item-info">
+            <div class="dl-item-top">
+              <span class="dl-item-title">${escapeHtml(task.title)}</span>
+              <span class="tag-pill">${escapeHtml(task.quality)}</span>
+              <span class="dl-status-badge dl-status-${escapeHtml(task.status)}">${escapeHtml(statusLabel)}</span>
+            </div>
+            <div class="dl-progress-track">
+              <div class="dl-progress-fill" style="width:${task.progress || 0}%"></div>
+            </div>
+            <div class="dl-item-metrics">
+              <span class="dl-size">${escapeHtml(sizeStr)}</span>
+              <span class="dl-pct">${task.progress || 0}%</span>
+              <span class="dl-speed">${task.status === 'downloading' ? escapeHtml(formatSpeed(task.speedBps)) : ''}</span>
+              ${task.status === 'failed' && task.errorMessage ? `<span class="text-red">${escapeHtml(task.errorMessage)}</span>` : ''}
+            </div>
+          </div>
+          <div class="dl-item-actions"></div>
+        `;
+
+        const img = item.querySelector('.dl-item-poster');
+        img.addEventListener('error', () => { img.src = POSTER_FALLBACK; });
+
+        const actions = item.querySelector('.dl-item-actions');
+        if (task.status === 'downloading') {
+          const pauseBtn = document.createElement('button');
+          pauseBtn.type = 'button';
+          pauseBtn.className = 'btn btn-dark btn-sm';
+          pauseBtn.textContent = 'Pause';
+          pauseBtn.addEventListener('click', () => this.pause(task.id));
+
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'btn btn-dark btn-sm text-red';
+          cancelBtn.textContent = 'Cancel';
+          cancelBtn.addEventListener('click', () => this.cancelOrDelete(task.id, true));
+
+          actions.append(pauseBtn, cancelBtn);
+        } else if (task.status === 'paused') {
+          const resumeBtn = document.createElement('button');
+          resumeBtn.type = 'button';
+          resumeBtn.className = 'btn btn-yellow btn-sm';
+          resumeBtn.textContent = 'Resume';
+          resumeBtn.addEventListener('click', () => this.resume(task.id));
+
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'btn btn-dark btn-sm text-red';
+          cancelBtn.textContent = 'Cancel';
+          cancelBtn.addEventListener('click', () => this.cancelOrDelete(task.id, true));
+
+          actions.append(resumeBtn, cancelBtn);
+        } else if (task.status === 'failed') {
+          const retryBtn = document.createElement('button');
+          retryBtn.type = 'button';
+          retryBtn.className = 'btn btn-yellow-outline btn-sm';
+          retryBtn.textContent = 'Retry';
+          retryBtn.addEventListener('click', () => this.resume(task.id));
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-dark btn-sm text-red';
+          delBtn.textContent = 'Delete';
+          delBtn.addEventListener('click', () => this.cancelOrDelete(task.id, false));
+
+          actions.append(retryBtn, delBtn);
+        } else if (task.status === 'completed') {
+          const playBtn = document.createElement('button');
+          playBtn.type = 'button';
+          playBtn.className = 'btn btn-red btn-sm';
+          playBtn.textContent = 'Play Offline';
+          playBtn.addEventListener('click', () => this.playOffline(task.id));
+
+          const delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn-dark btn-sm';
+          delBtn.textContent = 'Delete';
+          delBtn.addEventListener('click', () => this.cancelOrDelete(task.id, false));
+
+          actions.append(playBtn, delBtn);
+        }
+
+        frag.appendChild(item);
+      });
+
+      listEl.appendChild(frag);
+    }
+  };
+
+  async function initiateMovieDownload(movie) {
+    if (!movie) return;
+    showToast(`Checking authorized download streams for "${movie.title}"...`);
+
+    try {
+      const resolved = await resolveMovieStreams(movie);
+      const options = [];
+
+      // Direct video files from download links if any
+      (resolved.downloadLinks || []).forEach((dl) => {
+        if (/\.(mp4|mkv|webm)(\?|$)/i.test(dl.url || '')) {
+          options.push({
+            type: 'mp4',
+            label: dl.quality && dl.quality !== 'Unknown' ? `${dl.quality} Direct` : (dl.label || 'Direct File'),
+            sub: [dl.provider, dl.size].filter(Boolean).join(' • ') || 'Direct Video File',
+            url: dl.url
+          });
+        }
+      });
+
+      // Authorized HLS streams from scraper
+      for (const srv of resolved.servers) {
+        const proxyUrl = srv.proxy_m3u8
+          ? `${API_BASE}${srv.proxy_m3u8}`
+          : `${API_BASE}/api/proxy?url=${encodeURIComponent(srv.direct_m3u8)}`;
+
+        try {
+          const m3u8Res = await fetch(proxyUrl);
+          if (!m3u8Res.ok) continue;
+          const text = await m3u8Res.text();
+          const variants = parseM3u8Variants(text, new URL(proxyUrl, window.location.origin).href);
+          if (variants.length > 0) {
+            variants.forEach((v) => {
+              options.push({
+                type: 'hls',
+                label: v.label,
+                sub: `${srv.name || 'Authorized Stream'} • HLS Offline`,
+                url: v.url.startsWith('/') ? `${API_BASE}${v.url}` : v.url
+              });
+            });
+          } else {
+            options.push({
+              type: 'hls',
+              label: `${srv.name || 'HD Stream'}`,
+              sub: 'Authorized HLS Offline Stream',
+              url: proxyUrl
+            });
+          }
+          break;
+        } catch {
+          // Try next resolved server
+        }
+      }
+
+      if (options.length === 0) {
+        showToast('No direct downloadable video stream found for this title. Check external mirrors below.');
+        return;
+      }
+
+      if (options.length === 1) {
+        const opt = options[0];
+        if (opt.type === 'mp4') {
+          DownloadEngine.startDirectFileDownload(movie, opt.url, opt.label);
+        } else {
+          DownloadEngine.startHlsDownload(movie, opt.url, opt.label);
+        }
+        return;
+      }
+
+      openDownloadQualityModal(movie, options);
+    } catch (err) {
+      showToast(`Unable to prepare download: ${err.message}`);
+    }
+  }
+
+  function openDownloadQualityModal(movie, options) {
+    const modal = $('#download-modal');
+    const list = $('#dl-modal-options');
+    $('#dl-modal-sub').textContent = `Choose an authorized quality for "${movie.title}":`;
+    list.innerHTML = '';
+
+    options.forEach((opt) => {
+      const row = document.createElement('div');
+      row.className = 'modal-opt-row';
+      row.innerHTML = `
+        <div>
+          <div style="font-weight:700; font-size:0.9rem;">${escapeHtml(opt.label)}</div>
+          <div style="font-size:0.76rem; color:var(--text-muted);">${escapeHtml(opt.sub)}</div>
+        </div>
+        <button type="button" class="btn btn-yellow btn-sm">Download</button>
+      `;
+      row.querySelector('button').addEventListener('click', () => {
+        modal.hidden = true;
+        if (opt.type === 'mp4') {
+          DownloadEngine.startDirectFileDownload(movie, opt.url, opt.label);
+        } else {
+          DownloadEngine.startHlsDownload(movie, opt.url, opt.label);
+        }
+      });
+      list.appendChild(row);
+    });
+
+    modal.hidden = false;
+  }
+
+  // ========================================================================
+  // WATCHLIST PAGE
+  // ========================================================================
+  function renderWatchlistPage() {
+    const grid = $('#grid-watchlist');
+    const empty = $('#watchlist-empty');
+    const clearBtn = $('#watchlist-clear-btn');
+    const sub = $('#watchlist-subtitle');
+
+    const items = state.watchlist;
+    if (sub) {
+      sub.textContent = items.length === 0
+        ? 'Your saved movies and web series'
+        : `${items.length} saved ${items.length === 1 ? 'title' : 'titles'}`;
+    }
+    if (clearBtn) clearBtn.hidden = items.length === 0;
+
+    grid.innerHTML = '';
+    if (items.length === 0) {
+      empty.hidden = false;
+      return;
+    }
+
+    empty.hidden = true;
+    const frag = document.createDocumentFragment();
+    items.forEach((movie) => {
+      const card = createPosterCard(movie);
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'btn btn-dark btn-sm';
+      removeBtn.style.marginTop = '6px';
+      removeBtn.textContent = 'Remove';
+      removeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleWatchlist(movie);
+      });
+      card.querySelector('.card-body').appendChild(removeBtn);
+      frag.appendChild(card);
+    });
+    grid.appendChild(frag);
+  }
+
+  // ========================================================================
+  // EVENT WIRING & BOOTSTRAP
+  // ========================================================================
+  const SERIES_CATS = new Set([
+    'web-series', 'shows', 'netflix-series', 'prime-series',
+    'kdrama', 'anime-series', 'english-series', 'hindi-series'
+  ]);
+
+  function applyHashRoute() {
+    const raw = (window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
+    if (!raw || raw === 'home') return;
+    if (['movies', 'series', 'downloads', 'watchlist'].includes(raw)) {
+      if (state.currentPage !== raw) {
+        showPage(raw, false);
+      }
+    }
+  }
+
+  function bindEvents() {
+    // Logo & nav buttons
+    $('#logo-link')?.addEventListener('click', (e) => {
+      e.preventDefault();
+      showPage('home');
+    });
+
+    $$('.nav-btn').forEach((btn) => {
+      btn.addEventListener('click', () => showPage(btn.dataset.page));
+    });
+
+    $$('.bottom-btn').forEach((btn) => {
+      btn.addEventListener('click', () => showPage(btn.dataset.page));
+    });
+
+    // Hero carousel prev/next & hover pause
+    $('#hero-prev-btn')?.addEventListener('click', () => stepHeroSlide(-1));
+    $('#hero-next-btn')?.addEventListener('click', () => stepHeroSlide(1));
+    $('#hero-spotlight')?.addEventListener('mouseenter', () => {
+      if (heroTimer) {
+        clearInterval(heroTimer);
+        heroTimer = null;
+      }
+    });
+    $('#hero-spotlight')?.addEventListener('mouseleave', () => restartHeroAutoplay());
+
+    // Worldwide quick filter tabs on Home
+    $$('#home-worldwide-tabs [data-world-cat]').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        $$('#home-worldwide-tabs [data-world-cat]').forEach((p) => p.classList.remove('active'));
+        pill.classList.add('active');
+        loadWorldwideSection(pill.dataset.worldCat || 'worldwide');
+      });
+    });
+
+    $$('[data-scroll]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const row = document.getElementById(btn.dataset.scroll);
+        const dir = parseInt(btn.dataset.dir, 10) || 1;
+        if (row) {
+          row.scrollBy({ left: dir * 560, behavior: 'smooth' });
+        }
+      });
+    });
+
+    // Horizontal wheel scroll assist on desktop poster shelves
+    $$('.poster-row').forEach((row) => {
+      row.addEventListener('wheel', (e) => {
+        if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+          const canScrollH = row.scrollWidth > row.clientWidth + 4;
+          if (!canScrollH) return;
+          if ((e.deltaY > 0 && row.scrollLeft + row.clientWidth < row.scrollWidth - 2) ||
+              (e.deltaY < 0 && row.scrollLeft > 2)) {
+            e.preventDefault();
+            row.scrollLeft += e.deltaY * 1.4;
+          }
+        }
+      }, { passive: false });
+    });
+
+    $$('[data-nav]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const cat = el.dataset.cat;
+        const page = (cat && SERIES_CATS.has(cat)) ? 'series' : el.dataset.nav;
+        showPage(page);
+        if (page === 'movies' && cat) {
+          $$('#movies-filter-bar .filter-pill').forEach((p) => {
+            p.classList.toggle('active', p.dataset.cat === cat);
+          });
+          loadMoviesCatalog(cat, true);
+        } else if (page === 'series' && cat) {
+          $$('#series-filter-bar .filter-pill').forEach((p) => {
+            p.classList.toggle('active', p.dataset.cat === cat);
+          });
+          loadSeriesCatalog(cat, true);
+        }
+      });
+    });
+
+    // Mobile drawer toggle
+    $('#mobile-menu-btn')?.addEventListener('click', () => {
+      const nav = $('#nav-links');
+      const expanded = nav.classList.toggle('open');
+      $('#mobile-menu-btn').setAttribute('aria-expanded', String(expanded));
+    });
+
+    // Search form, instant dropdown & live debounced search
+    const searchInput = $('#search-input');
+    $('#search-form')?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      clearTimeout(state.searchDebounce);
+      hideQuickSearch();
+      const q = searchInput.value.trim();
+      if (q) executeSearch(q);
+    });
+
+    searchInput?.addEventListener('input', (e) => onSearchInput(e.target.value));
+    $('#search-clear-btn')?.addEventListener('click', () => {
+      searchInput.value = '';
+      hideQuickSearch();
+      onSearchInput('');
+      searchInput.focus();
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#search-wrap')) {
+        hideQuickSearch();
+      }
+    });
+
+    // Keyboard shortcut '/' to focus search, 'Escape' closes quick dropdown
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        hideQuickSearch();
+      }
+      if (e.key === '/' && $('#player-modal').hidden) {
+        const tag = e.target?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          e.preventDefault();
+          searchInput?.focus();
+        }
+      }
+    });
+
+    // Movies & Series filters + pagination
+    $$('#movies-filter-bar .filter-pill').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        $$('#movies-filter-bar .filter-pill').forEach((p) => p.classList.remove('active'));
+        pill.classList.add('active');
+        loadMoviesCatalog(pill.dataset.cat, true);
+      });
+    });
+
+    $('#movies-load-more-btn')?.addEventListener('click', () => {
+      state.moviesPage++;
+      loadMoviesCatalog(state.moviesCat, false);
+    });
+
+    $('#movies-retry-btn')?.addEventListener('click', () => {
+      responseCache.delete(`cat_${state.moviesCat}_1`);
+      loadMoviesCatalog(state.moviesCat, true);
+    });
+
+    $$('#series-filter-bar .filter-pill').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        $$('#series-filter-bar .filter-pill').forEach((p) => p.classList.remove('active'));
+        pill.classList.add('active');
+        loadSeriesCatalog(pill.dataset.cat, true);
+      });
+    });
+
+    $('#series-load-more-btn')?.addEventListener('click', () => {
+      state.seriesPage++;
+      loadSeriesCatalog(state.seriesCat, false);
+    });
+
+    $('#series-retry-btn')?.addEventListener('click', () => {
+      responseCache.delete(`series_${state.seriesCat}_1`);
+      loadSeriesCatalog(state.seriesCat, true);
+    });
+
+    // Details back buttons
+    const goBack = () => {
+      const prev = state.previousPage && state.previousPage !== 'details' ? state.previousPage : 'home';
+      showPage(prev);
+    };
+    $('#detail-back-btn')?.addEventListener('click', goBack);
+    $('#detail-error-back-btn')?.addEventListener('click', goBack);
+
+    // Downloads dashboard filters & clear
+    $$('.dl-stat-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        $$('.dl-stat-card').forEach((c) => c.classList.remove('active'));
+        card.classList.add('active');
+        state.dlFilter = card.dataset.dlFilter || 'all';
+        DownloadEngine.renderDashboard();
+      });
+    });
+
+    $('#downloads-clear-btn')?.addEventListener('click', () => DownloadEngine.clearCompleted());
+
+    // Download quality modal close
+    $('#dl-modal-close')?.addEventListener('click', () => {
+      $('#download-modal').hidden = true;
+    });
+    $('#download-modal')?.addEventListener('click', (e) => {
+      if (e.target.id === 'download-modal') e.target.hidden = true;
+    });
+
+    // Watchlist clear
+    $('#watchlist-clear-btn')?.addEventListener('click', () => {
+      state.watchlist = [];
+      saveWatchlist();
+      renderWatchlistPage();
+      updateCardWatchlistButtons();
+      showToast('Watchlist cleared');
+    });
+
+    window.addEventListener('hashchange', applyHashRoute);
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    bindEvents();
+    updateWatchlistBadge();
+    DownloadEngine.init();
+    loadHomeData();
+    applyHashRoute();
+  });
+})();

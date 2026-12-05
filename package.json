@@ -1,0 +1,31 @@
+{
+  "name": "cinestream-luxe",
+  "version": "1.0.0",
+  "description": "CineStream Luxe - World-Class Premium Movie Streaming Platform",
+  "main": "server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "test": "node tests/test_platform.js"
+  },
+  "keywords": [
+    "movie",
+    "streaming",
+    "cinema",
+    "entertainment",
+    "video-player",
+    "admin-dashboard"
+  ],
+  "author": "CineStream Luxe Team",
+  "license": "ISC",
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "jsonwebtoken": "^9.0.2",
+    "multer": "^2.5.0"
+  }
+}

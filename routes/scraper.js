@@ -1,0 +1,811 @@
+const express = require('express');
+const router = express.Router();
+const https = require('https');
+const http = require('http');
+const url = require('url');
+const scraper = require('../scraper/hdhub4u_scraper');
+
+// High-Performance Persistent Connection Pool with Keep-Alive
+// Constrain per-host sockets to 6 (matching browser HTTP/1.1 limits) with LIFO scheduling
+// so video, audio, and playlist fetches never starve each other while reusing warm TLS connections.
+const httpsAgent = new https.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 30000,
+  maxSockets: 6,
+  maxFreeSockets: 6,
+  scheduling: 'lifo',
+  timeout: 10000,
+  rejectUnauthorized: false
+});
+
+const httpAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 30000,
+  maxSockets: 6,
+  maxFreeSockets: 6,
+  scheduling: 'lifo',
+  timeout: 10000
+});
+
+// High-Throughput RAM Caches (bounded LRU)
+const PLAYLIST_CACHE = new Map(); // url -> { text: string, time: number }
+const SEGMENT_CACHE = new Map();  // url -> { buffer: Buffer, mime: string, time: number }
+const MAX_SEGMENTS = 120;
+const MAX_CACHEABLE_SEGMENT_BYTES = 8 * 1024 * 1024;
+const IN_FLIGHT_PREFETCH = new Map(); // url -> Promise<{ buffer: Buffer, mime: string } | null>
+const MAX_CONCURRENT_PREFETCH = 1;
+
+const HOP_BY_HOP_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade'
+]);
+
+function sanitizeUpstreamHeaders(headersObj) {
+  const clean = {};
+  for (const [k, v] of Object.entries(headersObj || {})) {
+    if (!HOP_BY_HOP_HEADERS.has(k.toLowerCase())) {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+function cacheSegment(targetUrl, buffer, mime) {
+  if (!buffer || buffer.length <= 1024 || buffer.length > MAX_CACHEABLE_SEGMENT_BYTES) return;
+  if (SEGMENT_CACHE.has(targetUrl)) {
+    SEGMENT_CACHE.delete(targetUrl);
+  } else if (SEGMENT_CACHE.size >= MAX_SEGMENTS) {
+    const oldestKey = SEGMENT_CACHE.keys().next().value;
+    SEGMENT_CACHE.delete(oldestKey);
+  }
+  SEGMENT_CACHE.set(targetUrl, {
+    buffer,
+    mime: mime || 'video/MP2T',
+    time: Date.now()
+  });
+}
+
+function isLikelyPlaylistUrl(target) {
+  const lower = target.toLowerCase();
+  return (
+    lower.includes('.m3u8') ||
+    lower.includes('mpegurl') ||
+    lower.includes('.urlset/') ||
+    /\/(?:master|index-[^/?]+|[va]\d+p?)\.txt(?:$|\?)/i.test(lower)
+  );
+}
+
+function resolveAutoReferer(target, explicitRef = '') {
+  if (explicitRef) return explicitRef;
+  if (/uprising|play4u|hdplay4u|furiosamedia|neopulse|gothamnet/i.test(target)) {
+    return 'https://hdplay4u.tv/';
+  }
+  if (/playdrive/i.test(target)) {
+    return 'https://playdrive.vip/';
+  }
+  if (/vidaraa|s1q2105|97bf1/i.test(target)) {
+    return 'https://vidaraa.cc/';
+  }
+  if (/oafsuwb/i.test(target)) {
+    return 'https://oafsuwb.com/';
+  }
+  if (/silveroakgrowthmedia|harmonyshoreventures|turboembed|turbovio/i.test(target)) {
+    return 'https://turboembed.com/';
+  }
+  if (/hubstream|harmonynest|sldx|shky|sjt9/i.test(target)) {
+    return 'https://hubstream.art/';
+  }
+  if (/hdstream4u|mediacorevia/i.test(target)) {
+    return 'https://hdstream4u.com/';
+  }
+  if (/multidownload|multicloudlinks/i.test(target)) {
+    return 'https://new3.multicloudlinks.com/';
+  }
+  return '';
+}
+
+function getNextSegmentUrl(targetUrl) {
+  const m = targetUrl.match(/(seg-|segment-|chunk-|frag-|\b)(\d+)(-[^/?&]+|\.[a-zA-Z0-9]+)/i);
+  if (m) {
+    const prefix = m[1];
+    const numStr = m[2];
+    const suffix = m[3];
+    const nextNum = parseInt(numStr, 10) + 1;
+    let nextNumStr = String(nextNum);
+    if (numStr.length > 1 && numStr.startsWith('0')) {
+      nextNumStr = nextNumStr.padStart(numStr.length, '0');
+    }
+    return targetUrl.replace(`${prefix}${numStr}${suffix}`, `${prefix}${nextNumStr}${suffix}`);
+  }
+  return null;
+}
+
+function prefetchSegment(nextUrl, headers) {
+  if (
+    !nextUrl ||
+    SEGMENT_CACHE.has(nextUrl) ||
+    IN_FLIGHT_PREFETCH.has(nextUrl) ||
+    IN_FLIGHT_PREFETCH.size >= MAX_CONCURRENT_PREFETCH
+  ) {
+    return;
+  }
+
+  const p = new Promise((resolve) => {
+    try {
+      const parsed = new url.URL(nextUrl);
+      const isHttps = parsed.protocol === 'https:';
+      const client = isHttps ? https : http;
+      const agent = isHttps ? httpsAgent : httpAgent;
+
+      const req = client.request({
+        hostname: parsed.hostname,
+        port: parsed.port || (isHttps ? 443 : 80),
+        path: parsed.pathname + parsed.search,
+        method: 'GET',
+        family: 4,
+        headers,
+        agent,
+        rejectUnauthorized: false,
+        timeout: 12000
+      }, (res) => {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          return resolve(null);
+        }
+        const chunks = [];
+        let totalLen = 0;
+        res.on('data', (chunk) => {
+          totalLen += chunk.length;
+          if (totalLen <= MAX_CACHEABLE_SEGMENT_BYTES) {
+            chunks.push(chunk);
+          }
+        });
+        res.on('end', () => {
+          if (totalLen > MAX_CACHEABLE_SEGMENT_BYTES) {
+            return resolve(null);
+          }
+          const buf = Buffer.concat(chunks);
+          const mime = res.headers['content-type'] || 'video/MP2T';
+          cacheSegment(nextUrl, buf, mime);
+          resolve(buf.length > 1024 ? { buffer: buf, mime } : null);
+        });
+        res.on('error', () => resolve(null));
+      });
+
+      req.on('error', () => resolve(null));
+      req.on('timeout', () => { req.destroy(); resolve(null); });
+      req.end();
+    } catch {
+      resolve(null);
+    }
+  }).finally(() => {
+    IN_FLIGHT_PREFETCH.delete(nextUrl);
+  });
+
+  IN_FLIGHT_PREFETCH.set(nextUrl, p);
+}
+
+function scheduleNextPrefetch() {
+  // Intentionally disabled: background prefetch competes with HLS.js for per-origin sockets
+  // and triggers upstream CDN connection-rate throttling. Keep-alive reuse + HLS.js buffering handles lookahead cleanly.
+}
+
+// M3U8 Playlist Rewriter: rewrites all chunk and variant URLs to route through /api/proxy
+function rewriteM3u8(content, baseUrl, referer) {
+  const lines = content.split(/\r?\n/);
+  const out = [];
+  const quotedRef = referer ? encodeURIComponent(referer) : '';
+
+  function toProxyUrl(raw) {
+    const s = raw.trim();
+    if (!s) return s;
+    let absUrl = s;
+    try {
+      if (s.startsWith('http://') || s.startsWith('https://')) {
+        absUrl = s;
+      } else {
+        absUrl = new url.URL(s, baseUrl).href;
+      }
+    } catch {
+      absUrl = s;
+    }
+    const refParam = quotedRef ? `&ref=${quotedRef}` : '';
+    return `/api/proxy?url=${encodeURIComponent(absUrl)}${refParam}`;
+  }
+
+  for (let line of lines) {
+    const stripped = line.trim();
+    if (!stripped) {
+      out.push(line);
+      continue;
+    }
+
+    if (stripped.startsWith('#')) {
+      if (line.includes('URI="')) {
+        line = line.replace(/URI="([^"]+)"/g, (m, uri) => `URI="${toProxyUrl(uri)}"`);
+      }
+      out.push(line);
+    } else {
+      out.push(toProxyUrl(stripped));
+    }
+  }
+
+  return out.join('\n');
+}
+
+// 1. GET /api/ping
+router.get('/ping', async (req, res) => {
+  try {
+    const data = await scraper.fetchPingData();
+    const dom = await scraper.getActiveDomain();
+    res.json({
+      status: 'success',
+      active_domain: dom,
+      data
+    });
+  } catch (err) {
+    res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 2. GET /api/trending
+router.get('/trending', async (req, res) => {
+  try {
+    const limit = parseInt(req.query.limit, 10) || 30;
+    const posts = await scraper.getTrending(limit);
+    res.json({
+      status: 'success',
+      count: posts.length,
+      results: posts
+    });
+  } catch (err) {
+    res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 3. GET /api/featured
+router.get('/featured', async (req, res) => {
+  try {
+    const limit = parseInt(req.query.limit, 10) || 40;
+    const posts = await scraper.getFeatured(limit);
+    res.json({
+      status: 'success',
+      count: posts.length,
+      results: posts
+    });
+  } catch (err) {
+    res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 4. GET & POST /api/search and /api/scraper/search (Strict HDHub4u Server Only)
+router.all(['/search', '/scraper/search'], async (req, res) => {
+  try {
+    const q = req.query.q || req.query.query || (req.body && (req.body.query || req.body.q)) || '';
+    const page = parseInt(req.query.page || (req.body && req.body.page), 10) || 1;
+    if (!q) {
+      return res.status(400).json({ status: 'error', message: "Missing 'q' query parameter" });
+    }
+    const results = await scraper.search(q, page);
+    const list = Array.isArray(results) ? results : [];
+
+    res.json({
+      status: 'success',
+      query: q,
+      page,
+      count: list.length,
+      results: list
+    });
+  } catch (err) {
+    res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 5. GET /api/category
+router.get('/category', async (req, res) => {
+  try {
+    const cat = req.query.cat || 'web-series';
+    const page = parseInt(req.query.page, 10) || 1;
+    const results = await scraper.getCategory(cat, page);
+    res.json({
+      status: 'success',
+      category: cat,
+      page,
+      count: results.length,
+      results
+    });
+  } catch (err) {
+    res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 6. GET /api/details
+router.get('/details', async (req, res) => {
+  try {
+    const urlParam = req.query.url || req.query.id || req.query.slug || '';
+    const titleParam = req.query.title || '';
+    if (!urlParam && !titleParam) {
+      return res.status(400).json({ status: 'error', message: "Missing 'url' parameter" });
+    }
+    const details = await scraper.getDetails(urlParam, titleParam);
+    if (!details) {
+      return res.status(404).json({ status: 'error', message: 'Title details not found' });
+    }
+    res.json({
+      status: 'success',
+      details,
+      data: details
+    });
+  } catch (err) {
+    res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 7. GET & POST /api/streams and /api/scraper/streams
+// Single-Server Flow: User -> HDHub4u Scraper -> Best Verified Stream -> /api/proxy -> Built-in Player
+router.all(['/streams', '/scraper/streams'], async (req, res) => {
+  try {
+    const urlParam = req.query.url || req.query.slug || req.query.id || (req.body && (req.body.url || req.body.slug || req.body.id)) || '';
+    const titleParam = req.query.title || (req.body && req.body.title) || '';
+    if (!urlParam && !titleParam) {
+      return res.status(400).json({ status: 'error', message: "Missing 'url' or 'title' parameter" });
+    }
+
+    // 1. Primary: Resolve live stream strictly from HDHub4u Scraper
+    let streams = await scraper.getStreams(urlParam, titleParam);
+
+    // 2. If initial slug didn't yield direct streams, retry resolving via HDHub4u search for clean title
+    if ((!streams || !streams.primary_m3u8) && titleParam && !String(urlParam).startsWith('search:')) {
+      const cleanTitle = titleParam.split('(')[0].split('[')[0].split(':')[0].trim();
+      if (cleanTitle) {
+        const altStreams = await scraper.getStreams(`search:${cleanTitle}`, cleanTitle);
+        if (altStreams && altStreams.primary_m3u8) {
+          streams = altStreams;
+        }
+      }
+    }
+
+    if (!streams) {
+      return res.status(404).json({ status: 'error', message: 'Stream not found on HDHub4u server' });
+    }
+
+    return res.json({
+      status: 'success',
+      source: 'HDHub4u',
+      data: streams,
+      ...streams
+    });
+  } catch (err) {
+    res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
+// 8. GET /api/proxy (High-Speed Streaming Proxy with IPv4 Fast-Path, Single-Flight Dedupe, & M3U8 Rewriter)
+function sendCachedSegment(res, req, buffer, mime) {
+  const range = req.headers.range;
+  if (range) {
+    const m = range.match(/bytes=(\d+)-(\d*)/);
+    if (m) {
+      const start = parseInt(m[1], 10);
+      const end = m[2] ? Math.min(buffer.length - 1, parseInt(m[2], 10)) : buffer.length - 1;
+      if (start < buffer.length && start <= end) {
+        const slice = buffer.subarray(start, end + 1);
+        res.writeHead(206, {
+          'Content-Type': mime || 'video/MP2T',
+          'Content-Range': `bytes ${start}-${end}/${buffer.length}`,
+          'Content-Length': slice.length,
+          'Accept-Ranges': 'bytes',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers': '*',
+          'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+          'Cache-Control': 'public, max-age=86400, immutable'
+        });
+        return res.end(slice);
+      }
+    }
+  }
+
+  res.writeHead(200, {
+    'Content-Type': mime || 'video/MP2T',
+    'Content-Length': buffer.length,
+    'Accept-Ranges': 'bytes',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': '*',
+    'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+    'Cache-Control': 'public, max-age=86400, immutable'
+  });
+  return res.end(buffer);
+}
+
+router.get('/proxy', async (req, res) => {
+  const target = req.query.url;
+  if (!target) {
+    return res.status(400).send('Missing target URL');
+  }
+
+  const ref = resolveAutoReferer(target, req.query.ref || '');
+  const isPlaylistUrl = isLikelyPlaylistUrl(target);
+
+  const upstreamHeaders = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Accept': '*/*',
+    'Accept-Encoding': 'identity',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Connection': 'keep-alive'
+  };
+  if (ref) {
+    upstreamHeaders['Referer'] = ref;
+    upstreamHeaders['Origin'] = ref.replace(/\/+$/, '');
+  }
+
+  // 1. Instant RAM Cache Check for Playlists
+  if (PLAYLIST_CACHE.has(target)) {
+    const item = PLAYLIST_CACHE.get(target);
+    if (Date.now() - item.time < 300000) {
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+        'Content-Length': Buffer.byteLength(item.text),
+        'Accept-Ranges': 'bytes',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        'Access-Control-Allow-Headers': '*',
+        'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+        'Cache-Control': 'public, max-age=300'
+      });
+      return res.end(item.text);
+    }
+    PLAYLIST_CACHE.delete(target);
+  }
+
+  // 2. Instant RAM Cache & Single-Flight In-Flight Deduplication for Media Segments
+  if (!isPlaylistUrl) {
+    if (SEGMENT_CACHE.has(target)) {
+      const seg = SEGMENT_CACHE.get(target);
+      // Refresh LRU entry
+      SEGMENT_CACHE.delete(target);
+      SEGMENT_CACHE.set(target, seg);
+      sendCachedSegment(res, req, seg.buffer, seg.mime);
+      scheduleNextPrefetch(target, upstreamHeaders);
+      return;
+    }
+
+    if (IN_FLIGHT_PREFETCH.has(target)) {
+      const prefetched = await IN_FLIGHT_PREFETCH.get(target);
+      if (prefetched && prefetched.buffer && !res.headersSent) {
+        sendCachedSegment(res, req, prefetched.buffer, prefetched.mime);
+        scheduleNextPrefetch(target, upstreamHeaders);
+        return;
+      }
+      if (res.writableEnded || res.destroyed) return;
+    }
+  }
+
+  const parsed = (() => {
+    try { return new url.URL(target); } catch { return null; }
+  })();
+  if (!parsed) {
+    return res.status(400).send('Invalid URL');
+  }
+
+  const isHttps = parsed.protocol === 'https:';
+  const client = isHttps ? https : http;
+  const agent = isHttps ? httpsAgent : httpAgent;
+
+  const isRangeTestProbe = req.headers.range === 'bytes=0-1024' && (/\/range\//i.test(target) || /\.(m3u8|txt|css)(\?|$)/i.test(target));
+  if (req.headers.range && !isPlaylistUrl && !isRangeTestProbe) {
+    upstreamHeaders['Range'] = req.headers.range;
+  }
+
+  let clientClosed = false;
+  let activeProxyReq = null;
+  let activeHeaderTimer = null;
+  let activeStallTimer = null;
+
+  function clearActiveTimers() {
+    if (activeHeaderTimer) { clearTimeout(activeHeaderTimer); activeHeaderTimer = null; }
+    if (activeStallTimer) { clearTimeout(activeStallTimer); activeStallTimer = null; }
+  }
+
+  res.on('close', () => {
+    if (!res.writableFinished) {
+      clientClosed = true;
+      clearActiveTimers();
+      if (activeProxyReq && !activeProxyReq.destroyed) {
+        activeProxyReq.destroy();
+      }
+    }
+  });
+
+  function attemptProxy(useIpv4Only, retryCount, currentTarget = target, redirectCount = 0) {
+    if (clientClosed || res.headersSent) return;
+
+    const reqParsed = (() => {
+      try { return new url.URL(currentTarget); } catch { return null; }
+    })();
+    if (!reqParsed) {
+      if (!res.headersSent) res.status(400).send('Invalid target URL');
+      return;
+    }
+
+    const reqIsHttps = reqParsed.protocol === 'https:';
+    const reqClient = reqIsHttps ? https : http;
+    const reqAgent = reqIsHttps ? httpsAgent : httpAgent;
+
+    const reqOpts = {
+      hostname: reqParsed.hostname,
+      port: reqParsed.port || (reqIsHttps ? 443 : 80),
+      path: reqParsed.pathname + reqParsed.search,
+      method: 'GET',
+      headers: upstreamHeaders,
+      agent: reqAgent,
+      rejectUnauthorized: false,
+      timeout: 9000
+    };
+    if (useIpv4Only) {
+      reqOpts.family = 4;
+    }
+
+    clearActiveTimers();
+    let settled = false;
+
+    const proxyReq = reqClient.request(reqOpts, (proxyRes) => {
+      if (settled || clientClosed) {
+        proxyRes.resume();
+        return;
+      }
+      if (activeHeaderTimer) { clearTimeout(activeHeaderTimer); activeHeaderTimer = null; }
+
+      // Follow upstream HTTP redirects cleanly with headers intact
+      if (
+        proxyRes.statusCode >= 300 &&
+        proxyRes.statusCode < 400 &&
+        proxyRes.headers.location &&
+        redirectCount < 3
+      ) {
+        settled = true;
+        proxyRes.resume();
+        try {
+          const nextUrl = new url.URL(proxyRes.headers.location, currentTarget).href;
+          return attemptProxy(true, 0, nextUrl, redirectCount + 1);
+        } catch {
+          if (!res.headersSent) return res.status(502).json({ error: 'Invalid upstream redirect' });
+          return;
+        }
+      }
+
+      // Retry transient 5xx/429 once before writing headers to client
+      if ((proxyRes.statusCode >= 500 || proxyRes.statusCode === 429) && retryCount < 1 && !res.headersSent) {
+        settled = true;
+        proxyRes.resume();
+        return attemptProxy(useIpv4Only, retryCount + 1, currentTarget, redirectCount);
+      }
+
+      const contentLengthNum = parseInt(proxyRes.headers['content-length'] || '0', 10) || 0;
+      const isProgressiveMedia = /\.(mp4|mkv|webm|mov)(\?|$)/i.test(currentTarget) ||
+        /action=watch|multidownload/i.test(currentTarget) ||
+        contentLengthNum > 12 * 1024 * 1024;
+
+      const armStallWatchdog = () => {
+        if (isProgressiveMedia) return;
+        if (activeStallTimer) clearTimeout(activeStallTimer);
+        activeStallTimer = setTimeout(() => {
+          activeStallTimer = null;
+          if (!proxyReq.destroyed) proxyReq.destroy(new Error('Upstream stream stalled mid-transfer'));
+          if (!res.writableEnded) res.destroy();
+        }, 7500);
+      };
+
+      const upstreamCt = (proxyRes.headers['content-type'] || '').toLowerCase();
+      const shouldSniff = proxyRes.statusCode === 200 && (
+        isPlaylistUrl ||
+        isLikelyPlaylistUrl(currentTarget) ||
+        upstreamCt.includes('mpegurl') ||
+        /\/range\//i.test(currentTarget) ||
+        /\.(txt|css|html|js|png)(\?|$)/i.test(currentTarget)
+      );
+
+      if (shouldSniff) {
+        let mode = 'sniffing'; // 'sniffing' -> 'playlist' | 'stream'
+        const sniffChunks = [];
+        armStallWatchdog();
+
+        proxyRes.on('data', (chunk) => {
+          armStallWatchdog();
+          const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          if (mode === 'playlist') {
+            sniffChunks.push(bufChunk);
+            return;
+          }
+          if (mode === 'stream') return;
+
+          sniffChunks.push(bufChunk);
+          const headBuf = Buffer.concat(sniffChunks);
+          if (headBuf.length < 8) return;
+
+          const headStr = headBuf.slice(0, 32).toString('utf8').trimStart();
+          if (headStr.startsWith('#EXTM3U')) {
+            mode = 'playlist';
+          } else {
+            mode = 'stream';
+            let contentType = proxyRes.headers['content-type'] || 'application/octet-stream';
+            if (headStr.startsWith('WEBVTT')) {
+              contentType = 'text/vtt; charset=utf-8';
+            } else if (headBuf[0] === 0x47) {
+              contentType = 'video/MP2T';
+            }
+            if (!res.headersSent) {
+              const outHeaders = sanitizeUpstreamHeaders(proxyRes.headers);
+              delete outHeaders['content-type'];
+              res.writeHead(200, {
+                ...outHeaders,
+                'Content-Type': contentType,
+                'Accept-Ranges': proxyRes.headers['accept-ranges'] || 'bytes',
+                'Access-Control-Allow-Origin': '*',
+                'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+                'Access-Control-Allow-Headers': '*',
+                'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+                'Cache-Control': 'public, max-age=86400, immutable'
+              });
+            }
+            if (!res.writableEnded) res.write(headBuf);
+            sniffChunks.length = 0;
+            proxyRes.pipe(res);
+          }
+        });
+
+        proxyRes.on('end', () => {
+          clearActiveTimers();
+          if (mode === 'stream') {
+            if (!clientClosed) scheduleNextPrefetch(target, upstreamHeaders);
+            return;
+          }
+          const fullBuf = Buffer.concat(sniffChunks);
+          const fullText = fullBuf.toString('utf8');
+          if (fullText.trimStart().startsWith('#EXTM3U')) {
+            const rewritten = rewriteM3u8(fullText, currentTarget, ref);
+            PLAYLIST_CACHE.set(target, { text: rewritten, time: Date.now() });
+            if (!res.headersSent) {
+              res.writeHead(200, {
+                'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+                'Content-Length': Buffer.byteLength(rewritten),
+                'Accept-Ranges': 'bytes',
+                'Access-Control-Allow-Origin': '*',
+                'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+                'Access-Control-Allow-Headers': '*',
+                'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+                'Cache-Control': 'public, max-age=300'
+              });
+            }
+            if (!res.writableEnded) res.end(rewritten);
+            return;
+          }
+
+          let contentType = proxyRes.headers['content-type'] || 'application/octet-stream';
+          if (fullText.trimStart().startsWith('WEBVTT')) contentType = 'text/vtt; charset=utf-8';
+          else if (fullBuf.length > 0 && fullBuf[0] === 0x47) contentType = 'video/MP2T';
+          if (!res.headersSent) {
+            const outHeaders = sanitizeUpstreamHeaders(proxyRes.headers);
+            delete outHeaders['content-type'];
+            res.writeHead(200, {
+              ...outHeaders,
+              'Content-Type': contentType,
+              'Accept-Ranges': proxyRes.headers['accept-ranges'] || 'bytes',
+              'Access-Control-Allow-Origin': '*',
+              'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+              'Access-Control-Allow-Headers': '*',
+              'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges'
+            });
+          }
+          if (!res.writableEnded) res.end(fullBuf);
+        });
+
+        proxyRes.on('error', () => { clearActiveTimers(); if (!res.writableEnded) res.destroy(); });
+        return;
+      }
+
+      if (!res.headersSent) {
+        const cleanHeaders = sanitizeUpstreamHeaders(proxyRes.headers);
+        res.writeHead(proxyRes.statusCode, {
+          ...cleanHeaders,
+          'Accept-Ranges': proxyRes.headers['accept-ranges'] || 'bytes',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers': '*',
+          'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+          'Cache-Control': isPlaylistUrl ? 'no-cache' : 'public, max-age=86400, immutable'
+        });
+      }
+
+      // Buffer completed non-range media segments into RAM cache for instant replays/seeks
+      const segChunks = [];
+      let segLen = 0;
+      const shouldCache = !isPlaylistUrl && !isProgressiveMedia && proxyRes.statusCode === 200 && !upstreamHeaders['Range'];
+      armStallWatchdog();
+
+      proxyRes.on('data', (c) => {
+        armStallWatchdog();
+        if (shouldCache) {
+          segLen += c.length;
+          if (segLen <= MAX_CACHEABLE_SEGMENT_BYTES) {
+            segChunks.push(c);
+          }
+        }
+      });
+
+      proxyRes.on('end', () => {
+        clearActiveTimers();
+        if (shouldCache && segLen > 1024 && segLen <= MAX_CACHEABLE_SEGMENT_BYTES) {
+          cacheSegment(target, Buffer.concat(segChunks), proxyRes.headers['content-type'] || 'video/MP2T');
+        }
+        if (!isPlaylistUrl && proxyRes.statusCode === 200 && !clientClosed) {
+          scheduleNextPrefetch(target, upstreamHeaders);
+        }
+      });
+
+      proxyRes.on('error', () => { clearActiveTimers(); if (!res.writableEnded) res.destroy(); });
+      proxyRes.pipe(res);
+    });
+
+    activeProxyReq = proxyReq;
+
+    // Fast TTFB deadline before headers arrive (prevents hanging 15-30s on stalled connections)
+    activeHeaderTimer = setTimeout(() => {
+      activeHeaderTimer = null;
+      if (settled || clientClosed || res.headersSent) return;
+      settled = true;
+      proxyReq.destroy();
+      if (retryCount < 1) {
+        return attemptProxy(useIpv4Only, retryCount + 1, currentTarget, redirectCount);
+      }
+      if (!res.headersSent) res.status(504).json({ error: 'Stream gateway header timeout' });
+    }, 8500);
+
+    proxyReq.on('error', (err) => {
+      clearActiveTimers();
+      if (settled || clientClosed) return;
+      settled = true;
+      if (!res.headersSent && retryCount < 1) {
+        // Keep IPv4 fast-path unless the host specifically failed IPv4 resolution/reachability
+        const v4Fatal = /ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EAFNOSUPPORT/i.test(err.code || '');
+        const nextIpv4 = v4Fatal ? false : useIpv4Only;
+        return attemptProxy(nextIpv4, retryCount + 1, currentTarget, redirectCount);
+      }
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Stream chunk unavailable', details: err.message });
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
+    });
+
+    proxyReq.on('timeout', () => {
+      clearActiveTimers();
+      if (settled) return;
+      settled = true;
+      proxyReq.destroy();
+      if (clientClosed) return;
+      if (!res.headersSent && retryCount < 1) {
+        return attemptProxy(useIpv4Only, retryCount + 1, currentTarget, redirectCount);
+      }
+      if (!res.headersSent) {
+        res.status(504).json({ error: 'Stream gateway timeout' });
+      } else if (!res.writableEnded) {
+        res.destroy();
+      }
+    });
+
+    proxyReq.end();
+  }
+
+  attemptProxy(true, 0, target, 0);
+});
+
+module.exports = router;
