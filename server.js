@@ -69,15 +69,20 @@ process.on('unhandledRejection', (reason) => {
   console.warn(`[Stream Warning]: Unhandled Rejection:`, reason);
 });
 
-// Start server
-const server = app.listen(PORT, () => {
-  console.log(`=======================================================`);
-  console.log(`✨ CINESTREAM LUXE — Master Streaming Platform Active`);
-  console.log(`🎬 Local URL:   http://localhost:${PORT}`);
-  console.log(`🌐 Network:     http://127.0.0.1:${PORT}`);
-  console.log(`👤 Admin:       admin@cinestream.com (Admin@123)`);
-  console.log(`👥 Demo User:   user@cinestream.com (User@123)`);
-  console.log(`=======================================================`);
-});
+// Start server when run directly (Vercel imports Express `app` without binding a port)
+let server = null;
+if (!process.env.VERCEL && require.main === module) {
+  server = app.listen(PORT, () => {
+    console.log(`=======================================================`);
+    console.log(`✨ CINESTREAM LUXE — Master Streaming Platform Active`);
+    console.log(`🎬 Local URL:   http://localhost:${PORT}`);
+    console.log(`🌐 Network:     http://127.0.0.1:${PORT}`);
+    console.log(`👤 Admin:       admin@cinestream.com (Admin@123)`);
+    console.log(`👥 Demo User:   user@cinestream.com (User@123)`);
+    console.log(`=======================================================`);
+  });
+}
 
-module.exports = { app, server };
+module.exports = app;
+module.exports.app = app;
+module.exports.server = server;

@@ -1,8 +1,11 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const DB_FILE = path.join(__dirname, 'cinestream.json');
+const DB_FILE = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'cinestream.json')
+  : path.join(__dirname, 'cinestream.json');
 
 class Database {
   constructor() {
