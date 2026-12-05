@@ -260,6 +260,9 @@ router.get('/trending', async (req, res) => {
   try {
     const limit = parseInt(req.query.limit, 10) || 30;
     const posts = await scraper.getTrending(limit);
+    if (posts.length > 0) {
+      res.set('Cache-Control', 'public, s-maxage=90, stale-while-revalidate=300');
+    }
     res.json({
       status: 'success',
       count: posts.length,
@@ -275,6 +278,9 @@ router.get('/featured', async (req, res) => {
   try {
     const limit = parseInt(req.query.limit, 10) || 40;
     const posts = await scraper.getFeatured(limit);
+    if (posts.length > 0) {
+      res.set('Cache-Control', 'public, s-maxage=90, stale-while-revalidate=300');
+    }
     res.json({
       status: 'success',
       count: posts.length,
@@ -314,6 +320,9 @@ router.get('/category', async (req, res) => {
     const cat = req.query.cat || 'web-series';
     const page = parseInt(req.query.page, 10) || 1;
     const results = await scraper.getCategory(cat, page);
+    if (results.length > 0) {
+      res.set('Cache-Control', 'public, s-maxage=90, stale-while-revalidate=300');
+    }
     res.json({
       status: 'success',
       category: cat,
@@ -338,6 +347,7 @@ router.get('/details', async (req, res) => {
     if (!details) {
       return res.status(404).json({ status: 'error', message: 'Title details not found' });
     }
+    res.set('Cache-Control', 'public, s-maxage=120, stale-while-revalidate=300');
     res.json({
       status: 'success',
       details,

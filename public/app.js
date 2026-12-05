@@ -14,6 +14,8 @@
       : '';
   const WATCHLIST_KEY = 'co3x_watchlist_v1';
   const VOLUME_KEY = 'co3x_player_volume';
+  const SPEED_KEY = 'co3x_player_speed';
+  const PROGRESS_KEY = 'co3x_playback_progress_v1';
 
   // Inline SVG placeholder for missing/broken posters (zero external requests)
   const POSTER_FALLBACK =
@@ -311,6 +313,78 @@
   }
 
   // ========================================================================
+  // PLAYBACK POSITION PERSISTENCE (SAVE & RESTORE LAST POSITION)
+  // ========================================================================
+  const PlaybackProgress = {
+    readAll() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(PROGRESS_KEY) || '{}');
+        return raw && typeof raw === 'object' ? raw : {};
+      } catch {
+        return {};
+      }
+    },
+
+    writeAll(map) {
+      try {
+        const entries = Object.entries(map)
+          .sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0))
+          .slice(0, 80);
+        localStorage.setItem(PROGRESS_KEY, JSON.stringify(Object.fromEntries(entries)));
+      } catch {}
+    },
+
+    getKey(movie, epIdx = 0) {
+      return `${normalizeMovieKey(movie)}::${Number(epIdx) || 0}`;
+    },
+
+    get(movie, epIdx = 0) {
+      if (!movie) return null;
+      const map = this.readAll();
+      return map[this.getKey(movie, epIdx)] || null;
+    },
+
+    getLatestForTitle(movie) {
+      if (!movie) return null;
+      const prefix = `${normalizeMovieKey(movie)}::`;
+      const map = this.readAll();
+      let best = null;
+      for (const [k, v] of Object.entries(map)) {
+        if (k.startsWith(prefix) && (!best || (v?.updatedAt || 0) > (best.updatedAt || 0))) {
+          best = v;
+        }
+      }
+      return best;
+    },
+
+    save(movie, epIdx, time, duration, episodeName = '') {
+      if (!movie || !Number.isFinite(time) || time < 5) return;
+      const dur = Number.isFinite(duration) ? duration : 0;
+      const key = this.getKey(movie, epIdx);
+      const map = this.readAll();
+      if (dur > 60 && (time >= dur - 12 || time / dur >= 0.96)) {
+        delete map[key];
+      } else {
+        map[key] = {
+          epIdx: Number(epIdx) || 0,
+          episodeName: episodeName || '',
+          time: Math.floor(time),
+          duration: Math.floor(dur),
+          updatedAt: Date.now()
+        };
+      }
+      this.writeAll(map);
+    },
+
+    clear(movie, epIdx = 0) {
+      if (!movie) return;
+      const map = this.readAll();
+      delete map[this.getKey(movie, epIdx)];
+      this.writeAll(map);
+    }
+  };
+
+  // ========================================================================
   // NAVIGATION & ROUTING
   // ========================================================================
   function showPage(pageName, updateHash = true) {
@@ -392,6 +466,13 @@
       ? `<span class="card-rating-badge">★ ${escapeHtml(movie.rating)}</span>`
       : '';
     const saved = isInWatchlist(movie);
+    const prog = PlaybackProgress.getLatestForTitle(movie);
+    const progPct = prog && prog.duration > 30
+      ? Math.min(96, Math.max(0, Math.round((prog.time / prog.duration) * 100)))
+      : 0;
+    const progBarHtml = progPct >= 2
+      ? `<div class="card-progress-track" title="Resume from ${escapeHtml(formatTime(prog.time))}"><div class="card-progress-fill" style="width:${progPct}%"></div></div>`
+      : '';
 
     card.innerHTML = `
       <div class="card-poster-box">
@@ -404,6 +485,7 @@
         </div>
         <span class="card-lang-overlay" title="${escapeHtml(languageText)}">${escapeHtml(languageText)}</span>
         <button type="button" class="card-wl-btn ${saved ? 'saved' : ''}" title="${saved ? 'In Watchlist' : 'Add to Watchlist'}" aria-label="Toggle Watchlist">${saved ? '✓' : '+'}</button>
+        ${progBarHtml}
       </div>
       <div class="card-body">
         <h3 class="card-title">${escapeHtml(movie.title)}</h3>
@@ -1153,12 +1235,23 @@
       skeleton.hidden = true;
       populateDetailView(movie, details);
       contentEl.hidden = false;
+      // Softly prefetch single-server stream metadata so "Watch Now" starts near-instantly
+      setTimeout(() => {
+        if (state.currentPage === 'details' && state.currentDetail) {
+          resolveMovieStreams(state.currentDetail).catch(() => {});
+        }
+      }, 320);
     } catch (err) {
       skeleton.hidden = true;
       // If we already have core metadata from the card, still allow viewing & playing via scraper streams
       if (movie.slug && movie.title) {
         populateDetailView(movie, null);
         contentEl.hidden = false;
+        setTimeout(() => {
+          if (state.currentPage === 'details' && state.currentDetail) {
+            resolveMovieStreams(state.currentDetail).catch(() => {});
+          }
+        }, 320);
       } else {
         $('#detail-error-msg').textContent = err.message || 'Could not load details.';
         errorEl.hidden = false;
@@ -1180,11 +1273,157 @@
     subObjectUrl: null,
     watchdogTimer: null,
     controlsHideTimer: null,
+    loadingDelayTimer: null,
+    seekFeedbackTimer: null,
+    resumeChipTimer: null,
+    upNextTimer: null,
     CONTROLS_HIDE_MS: 3500,
     lastMouseX: -1,
     lastMouseY: -1,
+    lastSubMode: 'en',
+    hasVideoFrame: false,
+    lastProgressSavedAt: 0,
     isSeeking: false,
     bound: false,
+
+    saveCurrentProgress(force = false) {
+      const video = $('#video-player');
+      if (!video || !this.currentMovie) return;
+      const now = Date.now();
+      if (!force && now - this.lastProgressSavedAt < 3000) return;
+      const cur = video.currentTime || 0;
+      const dur = Number.isFinite(video.duration) ? video.duration : 0;
+      if (cur < 3) return;
+      this.lastProgressSavedAt = now;
+      const epName = this.servers[this.currentServerIdx]?.name || '';
+      PlaybackProgress.save(this.currentMovie, this.currentServerIdx, cur, dur, epName);
+    },
+
+    showFeedback(text, side = 'center') {
+      const el = $('#player-seek-feedback');
+      if (!el) return;
+      el.textContent = text;
+      el.classList.remove('left', 'right');
+      if (side === 'left' || side === 'right') el.classList.add(side);
+      el.hidden = false;
+      clearTimeout(this.seekFeedbackTimer);
+      this.seekFeedbackTimer = setTimeout(() => {
+        el.hidden = true;
+      }, 720);
+    },
+
+    showResumeChip(sec) {
+      const chip = $('#player-resume-chip');
+      const txt = $('#player-resume-text');
+      if (!chip || !txt || sec < 5) return;
+      txt.textContent = `Resumed at ${formatTime(sec)}`;
+      chip.hidden = false;
+      clearTimeout(this.resumeChipTimer);
+      this.resumeChipTimer = setTimeout(() => {
+        chip.hidden = true;
+      }, 6500);
+    },
+
+    hideResumeChip() {
+      clearTimeout(this.resumeChipTimer);
+      this.resumeChipTimer = null;
+      const chip = $('#player-resume-chip');
+      if (chip) chip.hidden = true;
+    },
+
+    updateEpisodeNav() {
+      const nextBtn = $('#player-next-ep-btn');
+      if (!nextBtn) return;
+      const hasNext = this.isSeries && (this.currentServerIdx + 1 < this.servers.length);
+      nextBtn.hidden = !hasNext;
+      if (hasNext) {
+        const nextTitle = this.servers[this.currentServerIdx + 1]?.name || `Episode ${this.currentServerIdx + 2}`;
+        nextBtn.title = `Next: ${nextTitle} (N)`;
+      }
+    },
+
+    hideUpNext() {
+      clearInterval(this.upNextTimer);
+      this.upNextTimer = null;
+      const box = $('#player-upnext');
+      if (box) box.hidden = true;
+    },
+
+    showUpNext() {
+      if (!this.isSeries || this.currentServerIdx + 1 >= this.servers.length) return;
+      const box = $('#player-upnext');
+      const titleEl = $('#player-upnext-title');
+      if (!box || !titleEl) return;
+
+      const nextIdx = this.currentServerIdx + 1;
+      const nextName = this.servers[nextIdx]?.name || `Episode ${nextIdx + 1}`;
+      let secs = 5;
+      titleEl.textContent = `${nextName} in ${secs}s`;
+      box.hidden = false;
+
+      clearInterval(this.upNextTimer);
+      this.upNextTimer = setInterval(() => {
+        secs--;
+        if (secs <= 0) {
+          this.hideUpNext();
+          this.nextEpisode();
+          return;
+        }
+        titleEl.textContent = `${nextName} in ${secs}s`;
+      }, 1000);
+    },
+
+    nextEpisode() {
+      if (!this.isSeries || this.currentServerIdx + 1 >= this.servers.length) return;
+      this.saveCurrentProgress(true);
+      this.hideUpNext();
+      this.loadServerAt(this.currentServerIdx + 1, 0);
+    },
+
+    seekRelative(deltaSecs, side = 'center') {
+      const video = $('#video-player');
+      if (!video) return;
+      const dur = Number.isFinite(video.duration) ? video.duration : Infinity;
+      const nextTime = Math.max(0, Math.min(dur, (video.currentTime || 0) + deltaSecs));
+      video.currentTime = nextTime;
+      const label = deltaSecs < 0 ? `↺ ${Math.abs(deltaSecs)}s` : `${deltaSecs}s ↻`;
+      this.showFeedback(label, side);
+      this.showControls();
+    },
+
+    stepSpeed(delta) {
+      const sel = $('#player-speed-select');
+      const video = $('#video-player');
+      if (!sel || !video) return;
+      const rates = [0.5, 0.75, 1, 1.25, 1.5, 2];
+      const cur = parseFloat(sel.value) || 1;
+      let idx = rates.findIndex((r) => Math.abs(r - cur) < 0.05);
+      if (idx < 0) idx = 2;
+      idx = Math.max(0, Math.min(rates.length - 1, idx + delta));
+      const nextRate = rates[idx];
+      sel.value = String(nextRate);
+      video.playbackRate = nextRate;
+      try { localStorage.setItem(SPEED_KEY, String(nextRate)); } catch {}
+      this.showFeedback(`${nextRate}x`);
+      this.showControls();
+    },
+
+    toggleSubtitles() {
+      const subSel = $('#player-sub-select');
+      if (!subSel) return;
+      if (subSel.value === 'off') {
+        const nextMode = this.lastSubMode && this.lastSubMode !== 'off' ? this.lastSubMode : 'en';
+        subSel.value = nextMode;
+        this.applySubtitleMode(nextMode);
+        this.showFeedback('CC: On');
+      } else {
+        this.lastSubMode = subSel.value;
+        subSel.value = 'off';
+        this.applySubtitleMode('off');
+        this.showFeedback('CC: Off');
+      }
+      this.showControls();
+    },
 
     hideControls() {
       clearTimeout(this.controlsHideTimer);
@@ -1239,8 +1478,15 @@
 
     toggleFullscreen() {
       const modal = $('#player-modal');
+      const video = $('#video-player');
       if (!document.fullscreenElement) {
-        modal?.requestFullscreen?.().catch(() => {});
+        if (modal?.requestFullscreen) {
+          modal.requestFullscreen().catch(() => {
+            video?.webkitEnterFullscreen?.();
+          });
+        } else if (video?.webkitEnterFullscreen) {
+          video.webkitEnterFullscreen();
+        }
       } else {
         document.exitFullscreen?.().catch(() => {});
       }
@@ -1254,12 +1500,21 @@
       const modal = $('#player-modal');
       const stage = $('#player-stage');
       const seek = $('#player-seek');
+      const seekWrap = $('#player-seek-wrap');
+      const seekFill = $('#player-seek-fill');
+      const seekTip = $('#player-seek-tooltip');
       const vol = $('#player-vol');
 
       const savedVol = parseFloat(localStorage.getItem(VOLUME_KEY));
       if (!Number.isNaN(savedVol) && savedVol >= 0 && savedVol <= 1) {
         video.volume = savedVol;
         vol.value = String(savedVol);
+      }
+
+      const savedSpeed = parseFloat(localStorage.getItem(SPEED_KEY));
+      if ([0.5, 0.75, 1, 1.25, 1.5, 2].includes(savedSpeed)) {
+        $('#player-speed-select').value = String(savedSpeed);
+        video.playbackRate = savedSpeed;
       }
 
       $('#player-close-btn').addEventListener('click', () => this.close());
@@ -1272,12 +1527,43 @@
         this.togglePlay();
         this.showControls();
       });
-      let touchRevealedAt = 0;
-      stage?.addEventListener('touchstart', () => {
-        if (!modal.classList.contains('is-controls-visible')) {
-          touchRevealedAt = Date.now();
+      $('#player-next-ep-btn')?.addEventListener('click', () => this.nextEpisode());
+      $('#player-upnext-play-btn')?.addEventListener('click', () => this.nextEpisode());
+      $('#player-upnext-cancel-btn')?.addEventListener('click', () => this.hideUpNext());
+      $('#player-cc-btn')?.addEventListener('click', () => this.toggleSubtitles());
+      $('#player-restart-btn')?.addEventListener('click', () => {
+        if (video) {
+          video.currentTime = 0;
+          if (this.currentMovie) PlaybackProgress.clear(this.currentMovie, this.currentServerIdx);
+          this.hideResumeChip();
+          this.showFeedback('Restarted');
+          video.play().catch(() => {});
         }
-        this.showControls();
+      });
+
+      let touchRevealedAt = 0;
+      let lastTapTime = 0;
+      let lastTapSide = '';
+      stage?.addEventListener('touchstart', (e) => {
+        if (e.target.closest('.player-controls, .player-header, .player-overlay, .player-upnext, .player-resume-chip')) return;
+        const rect = stage.getBoundingClientRect();
+        const touchX = e.touches?.[0]?.clientX ?? rect.width / 2;
+        const side = touchX < rect.left + rect.width * 0.42 ? 'left' : (touchX > rect.left + rect.width * 0.58 ? 'right' : 'center');
+        const now = Date.now();
+        if (side !== 'center' && now - lastTapTime < 300 && side === lastTapSide) {
+          lastTapTime = 0;
+          this.seekRelative(side === 'left' ? -10 : 10, side);
+          touchRevealedAt = now;
+          return;
+        }
+        lastTapTime = now;
+        lastTapSide = side;
+        if (!modal.classList.contains('is-controls-visible')) {
+          touchRevealedAt = now;
+          this.showControls();
+        } else {
+          this.showControls();
+        }
       }, { passive: true });
       video.addEventListener('click', () => {
         if (Date.now() - touchRevealedAt < 450) {
@@ -1288,7 +1574,7 @@
         this.showControls();
       });
       stage?.addEventListener('dblclick', (e) => {
-        if (e.target.closest('.player-controls, .player-header, .player-overlay')) return;
+        if (e.target.closest('.player-controls, .player-header, .player-overlay, .player-upnext, .player-resume-chip')) return;
         this.toggleFullscreen();
       });
       stage?.addEventListener('mousemove', (e) => {
@@ -1298,19 +1584,13 @@
         this.showControls();
       });
 
-      $('#player-back10-btn').addEventListener('click', () => {
-        video.currentTime = Math.max(0, (video.currentTime || 0) - 10);
-        this.showControls();
-      });
-      $('#player-fwd10-btn').addEventListener('click', () => {
-        const dur = Number.isFinite(video.duration) ? video.duration : Infinity;
-        video.currentTime = Math.min(dur, (video.currentTime || 0) + 10);
-        this.showControls();
-      });
+      $('#player-back10-btn').addEventListener('click', () => this.seekRelative(-10, 'left'));
+      $('#player-fwd10-btn').addEventListener('click', () => this.seekRelative(10, 'right'));
 
       $('#player-mute-btn').addEventListener('click', () => {
         video.muted = !video.muted;
         this.updateVolumeIcon();
+        this.showFeedback(video.muted ? 'Muted' : `Vol ${Math.round((video.volume || 1) * 100)}%`);
         this.showControls();
       });
 
@@ -1326,23 +1606,48 @@
       seek.addEventListener('input', () => {
         this.isSeeking = true;
         this.showControls(false);
+        const pct = Math.max(0, Math.min(100, parseFloat(seek.value) || 0));
+        if (seekFill) seekFill.style.width = `${pct}%`;
         if (Number.isFinite(video.duration) && video.duration > 0) {
-          const targetTime = (parseFloat(seek.value) / 100) * video.duration;
+          const targetTime = (pct / 100) * video.duration;
           $('#player-time-cur').textContent = formatTime(targetTime);
+          if (seekTip) {
+            seekTip.textContent = formatTime(targetTime);
+            seekTip.style.left = `${pct}%`;
+            seekTip.hidden = false;
+          }
         }
       });
 
       seek.addEventListener('change', () => {
         this.isSeeking = false;
+        if (seekTip) seekTip.hidden = true;
         if (Number.isFinite(video.duration) && video.duration > 0) {
           video.currentTime = (parseFloat(seek.value) / 100) * video.duration;
+          this.saveCurrentProgress(true);
         }
         this.showControls();
       });
 
+      seekWrap?.addEventListener('mousemove', (e) => {
+        if (!seekTip || !Number.isFinite(video.duration) || video.duration <= 0) return;
+        const rect = seekWrap.getBoundingClientRect();
+        if (rect.width <= 0) return;
+        const pct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+        seekTip.textContent = formatTime((pct / 100) * video.duration);
+        seekTip.style.left = `${pct.toFixed(1)}%`;
+        seekTip.hidden = false;
+      });
+      seekWrap?.addEventListener('mouseleave', () => {
+        if (seekTip && !this.isSeeking) seekTip.hidden = true;
+      });
+
       $('#player-speed-select').addEventListener('change', (e) => {
-        video.playbackRate = parseFloat(e.target.value) || 1;
+        const r = parseFloat(e.target.value) || 1;
+        video.playbackRate = r;
+        try { localStorage.setItem(SPEED_KEY, String(r)); } catch {}
         e.target.blur();
+        this.showFeedback(`${r}x`);
         this.showControls();
       });
 
@@ -1355,7 +1660,8 @@
         const idx = parseInt(e.target.value, 10);
         e.target.blur();
         if (!Number.isNaN(idx) && this.servers[idx]) {
-          this.loadServerAt(idx);
+          this.saveCurrentProgress(true);
+          this.loadServerAt(idx, 0);
         }
       });
 
@@ -1367,6 +1673,7 @@
           $('#player-sub-file').click();
           return;
         }
+        if (val !== 'off') this.lastSubMode = val;
         this.applySubtitleMode(val);
         this.showControls();
       });
@@ -1387,6 +1694,8 @@
         this.subObjectUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }));
         const track = $('#player-vtt-track');
         track.src = this.subObjectUrl;
+        this.lastSubMode = 'en';
+        $('#player-sub-select').value = 'en';
         this.applySubtitleMode('en');
         showToast(`Loaded subtitle: ${file.name}`);
       });
@@ -1397,10 +1706,14 @@
         this.showControls(false);
       });
       video.addEventListener('waiting', () => {
-        this.showLoading('Buffering...');
-        this.showControls(false);
+        if (this.hasVideoFrame) {
+          this.showLoadingDelayed('Buffering...', 280);
+        } else {
+          this.showLoading('Buffering stream...');
+        }
       });
       video.addEventListener('playing', () => {
+        this.hasVideoFrame = true;
         this.hideLoading();
         $('#player-center-play').hidden = true;
         this.updatePlayIcon(false);
@@ -1411,15 +1724,29 @@
       video.addEventListener('progress', () => this.updateBufferBar());
       video.addEventListener('pause', () => {
         this.updatePlayIcon(true);
+        this.saveCurrentProgress(true);
         this.showControls(false);
       });
       video.addEventListener('play', () => {
         $('#player-center-play').hidden = true;
         this.updatePlayIcon(false);
+        this.hideUpNext();
         this.showControls();
+      });
+      video.addEventListener('ended', () => {
+        this.updatePlayIcon(true);
+        if (this.currentMovie) {
+          PlaybackProgress.clear(this.currentMovie, this.currentServerIdx);
+        }
+        if (this.isSeries && this.currentServerIdx + 1 < this.servers.length) {
+          this.showUpNext();
+        } else {
+          this.showControls(false);
+        }
       });
       video.addEventListener('timeupdate', () => {
         if (!video.paused && video.readyState >= 3) {
+          this.hasVideoFrame = true;
           this.hideLoading();
         }
         const cur = video.currentTime || 0;
@@ -1427,9 +1754,16 @@
         $('#player-time-cur').textContent = formatTime(cur);
         $('#player-time-dur').textContent = formatTime(dur);
         if (!this.isSeeking && dur > 0) {
-          seek.value = String((cur / dur) * 100);
+          const pct = Math.max(0, Math.min(100, (cur / dur) * 100));
+          seek.value = String(pct);
+          if (seekFill) seekFill.style.width = `${pct.toFixed(2)}%`;
         }
         this.updateBufferBar();
+        if (!video.paused) this.saveCurrentProgress(false);
+      });
+
+      window.addEventListener('beforeunload', () => {
+        if (!modal.hidden) this.saveCurrentProgress(true);
       });
 
       // Keyboard shortcuts when player is open
@@ -1437,23 +1771,62 @@
         if (modal.hidden) return;
         if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
 
-        this.showControls();
         if (e.key === 'Escape') {
-          this.close();
-        } else if (e.key === ' ' || e.key.toLowerCase() === 'k') {
+          if (document.fullscreenElement) {
+            document.exitFullscreen?.().catch(() => {});
+          } else {
+            this.close();
+          }
+          return;
+        }
+
+        const keyLower = e.key.toLowerCase();
+        if (e.key === ' ' || keyLower === 'k') {
           e.preventDefault();
           this.togglePlay();
-        } else if (e.key === 'ArrowLeft') {
+          this.showControls();
+        } else if (e.key === 'ArrowLeft' || keyLower === 'j') {
           e.preventDefault();
-          video.currentTime = Math.max(0, (video.currentTime || 0) - 10);
-        } else if (e.key === 'ArrowRight') {
+          this.seekRelative(-10, 'left');
+        } else if (e.key === 'ArrowRight' || keyLower === 'l') {
           e.preventDefault();
-          video.currentTime = Math.min(video.duration || Infinity, (video.currentTime || 0) + 10);
-        } else if (e.key.toLowerCase() === 'm') {
+          this.seekRelative(10, 'right');
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          const nv = Math.min(1, (video.volume || 0) + 0.1);
+          video.volume = nv;
+          video.muted = false;
+          vol.value = String(nv.toFixed(2));
+          localStorage.setItem(VOLUME_KEY, String(nv));
+          this.updateVolumeIcon();
+          this.showFeedback(`Vol ${Math.round(nv * 100)}%`);
+          this.showControls();
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          const nv = Math.max(0, (video.volume || 0) - 0.1);
+          video.volume = nv;
+          video.muted = nv <= 0.01;
+          vol.value = String(nv.toFixed(2));
+          localStorage.setItem(VOLUME_KEY, String(nv));
+          this.updateVolumeIcon();
+          this.showFeedback(nv <= 0.01 ? 'Muted' : `Vol ${Math.round(nv * 100)}%`);
+          this.showControls();
+        } else if (keyLower === 'm') {
           video.muted = !video.muted;
           this.updateVolumeIcon();
-        } else if (e.key.toLowerCase() === 'f') {
+          this.showFeedback(video.muted ? 'Muted' : `Vol ${Math.round((video.volume || 1) * 100)}%`);
+          this.showControls();
+        } else if (keyLower === 'f') {
           this.toggleFullscreen();
+          this.showControls();
+        } else if (keyLower === 'c') {
+          this.toggleSubtitles();
+        } else if (keyLower === 'n') {
+          this.nextEpisode();
+        } else if (e.key === '>') {
+          this.stepSpeed(1);
+        } else if (e.key === '<') {
+          this.stepSpeed(-1);
         }
       });
     },
@@ -1494,16 +1867,35 @@
     },
 
     showLoading(msg = 'Loading...') {
+      clearTimeout(this.loadingDelayTimer);
+      this.loadingDelayTimer = null;
+      const loadingEl = $('#player-loading');
+      if (!loadingEl) return;
+      loadingEl.classList.toggle('is-buffering', this.hasVideoFrame);
       $('#player-loading-text').textContent = msg;
-      $('#player-loading').hidden = false;
+      loadingEl.hidden = false;
       $('#player-error').hidden = true;
-      this.showControls(false);
+      if (!this.hasVideoFrame) this.showControls(false);
+    },
+
+    showLoadingDelayed(msg = 'Buffering...', delayMs = 280) {
+      clearTimeout(this.loadingDelayTimer);
+      this.loadingDelayTimer = setTimeout(() => {
+        this.loadingDelayTimer = null;
+        const video = $('#video-player');
+        if (video && !video.paused && video.readyState < 3 && $('#player-error').hidden) {
+          this.showLoading(msg);
+        }
+      }, delayMs);
     },
 
     hideLoading() {
+      clearTimeout(this.loadingDelayTimer);
+      this.loadingDelayTimer = null;
       const loadingEl = $('#player-loading');
       if (!loadingEl || loadingEl.hidden) return;
       loadingEl.hidden = true;
+      loadingEl.classList.remove('is-buffering');
       const modal = $('#player-modal');
       const video = $('#video-player');
       if (modal && modal.classList.contains('is-controls-visible') && video && !video.paused && !this.controlsHideTimer) {
@@ -1512,8 +1904,13 @@
     },
 
     showError(msg, onRetry) {
+      clearTimeout(this.loadingDelayTimer);
+      this.loadingDelayTimer = null;
       const loadingEl = $('#player-loading');
-      if (loadingEl) loadingEl.hidden = true;
+      if (loadingEl) {
+        loadingEl.hidden = true;
+        loadingEl.classList.remove('is-buffering');
+      }
       $('#player-error-text').textContent = msg;
       $('#player-error').hidden = false;
       $('#player-retry-btn').onclick = onRetry;
@@ -1523,10 +1920,12 @@
     applySubtitleMode(mode) {
       const video = $('#video-player');
       const track = $('#player-vtt-track');
+      const ccBtn = $('#player-cc-btn');
       if (mode === 'off') {
         for (let i = 0; i < video.textTracks.length; i++) {
           video.textTracks[i].mode = 'disabled';
         }
+        ccBtn?.classList.remove('active');
         return;
       }
 
@@ -1537,12 +1936,21 @@
       for (let i = 0; i < video.textTracks.length; i++) {
         video.textTracks[i].mode = 'showing';
       }
+      ccBtn?.classList.add('active');
     },
 
     setupQualityMenu(hls) {
       const sel = $('#player-quality-select');
-      if (!hls || !hls.levels || hls.levels.length <= 1) {
+      if (!hls || !hls.levels || hls.levels.length === 0) {
         sel.hidden = true;
+        return;
+      }
+      if (hls.levels.length === 1) {
+        const lvl = hls.levels[0];
+        const label = lvl?.height ? `${lvl.height}p` : 'HD';
+        sel.innerHTML = `<option value="0">Quality: ${label}</option>`;
+        sel.hidden = false;
+        sel.onchange = null;
         return;
       }
       sel.innerHTML = '<option value="-1">Quality: Auto</option>';
@@ -1680,6 +2088,16 @@
 
     cleanupMedia() {
       this.stopWatchdog();
+      clearTimeout(this.loadingDelayTimer);
+      this.loadingDelayTimer = null;
+      this.hideUpNext();
+      this.hideResumeChip();
+      this.hasVideoFrame = false;
+      const loadingEl = $('#player-loading');
+      if (loadingEl) {
+        loadingEl.hidden = true;
+        loadingEl.classList.remove('is-buffering');
+      }
       const video = $('#video-player');
       if (this.hls) {
         this.hls.destroy();
@@ -1703,6 +2121,12 @@
       $('#player-time-cur').textContent = '0:00';
       $('#player-time-dur').textContent = '0:00';
       $('#player-seek').value = '0';
+      const seekFill = $('#player-seek-fill');
+      if (seekFill) seekFill.style.width = '0%';
+      const bufFill = $('#player-buffer-fill');
+      if (bufFill) bufFill.style.width = '0%';
+      const seekTip = $('#player-seek-tooltip');
+      if (seekTip) seekTip.hidden = true;
     },
 
     openModal(movieTitle, badgeText = '') {
@@ -1710,22 +2134,24 @@
       const modal = $('#player-modal');
       this.lastMouseX = -1;
       this.lastMouseY = -1;
+      this.hasVideoFrame = false;
+      this.lastProgressSavedAt = 0;
       $('#player-title').textContent = movieTitle || 'Now Playing';
       $('#player-quality-badge').textContent = badgeText;
       $('#player-quality-badge').hidden = !badgeText;
       const serverTag = $('#player-server-tag');
       if (serverTag) serverTag.textContent = 'HDHub4u Direct';
-      const bufFill = $('#player-buffer-fill');
-      if (bufFill) bufFill.style.width = '0%';
       modal.hidden = false;
       this.showControls(false);
       document.body.style.overflow = 'hidden';
     },
 
     close() {
+      this.saveCurrentProgress(true);
       clearTimeout(this.controlsHideTimer);
       this.controlsHideTimer = null;
       this.cleanupMedia();
+      $('#player-next-ep-btn')?.setAttribute('hidden', '');
       if (this.subObjectUrl) {
         URL.revokeObjectURL(this.subObjectUrl);
         this.subObjectUrl = null;
@@ -1807,20 +2233,21 @@
           lowLatencyMode: false,
           startLevel: -1,
           autoStartLoad: true,
-          startPosition: resumeTime > 2 ? resumeTime : -1,
+          startPosition: resumeTime > 4 ? resumeTime : -1,
           startFragPrefetch: true,
           capLevelToPlayerSize: true,
           progressive: true,
-          abrEwmaDefaultEstimate: 650000,
+          abrEwmaDefaultEstimate: 900000,
           abrEwmaFastVoD: 4,
           abrEwmaSlowVoD: 12,
-          abrBandWidthFactor: 0.7,
-          abrBandWidthUpFactor: 0.45,
+          abrBandWidthFactor: 0.72,
+          abrBandWidthUpFactor: 0.5,
           abrMaxWithRealBitrate: true,
-          maxBufferLength: 30,
-          maxMaxBufferLength: 60,
-          maxBufferSize: 60 * 1024 * 1024,
+          maxBufferLength: 35,
+          maxMaxBufferLength: 90,
+          maxBufferSize: 80 * 1024 * 1024,
           backBufferLength: 20,
+          highBufferWatchdogPeriod: 2,
           maxBufferHole: 0.5,
           maxSeekHole: 2.0,
           nudgeOffset: 0.15,
@@ -1965,10 +2392,12 @@
       }
     },
 
-    loadServerAt(idx, resumeTime = 0) {
+    loadServerAt(idx, explicitResumeTime = null) {
       const server = this.servers[idx];
       if (!server) return;
       this.currentServerIdx = idx;
+      this.updateEpisodeNav();
+
       const epSel = $('#player-episode-select');
       if (epSel && !epSel.hidden) epSel.value = String(idx);
 
@@ -1977,6 +2406,14 @@
         serverTag.textContent = this.isSeries && server.name
           ? `HDHub4u • ${server.name}`
           : 'HDHub4u Direct';
+      }
+
+      let resumeTime = Number.isFinite(explicitResumeTime) ? explicitResumeTime : 0;
+      if (explicitResumeTime === null && this.currentMovie) {
+        const saved = PlaybackProgress.get(this.currentMovie, idx);
+        if (saved && saved.time > 5) {
+          resumeTime = saved.time;
+        }
       }
 
       this.showLoading(`Loading ${this.isSeries ? (server.name || 'Episode') : 'HDHub4u Server'}...`);
@@ -1988,15 +2425,22 @@
         badge: this.isSeries ? (server.name || 'HD Stream') : 'HDHub4u Server',
         streamType: server.stream_type || '',
         resumeTime,
-        onRetry: () => this.loadServerAt(idx, resumeTime)
+        onRetry: () => playFromScraper(this.currentMovie, idx, { forceRefresh: true })
       });
+
+      if (resumeTime > 5) {
+        this.showResumeChip(resumeTime);
+      }
     }
   };
 
-  async function resolveMovieStreams(movie) {
+  async function resolveMovieStreams(movie, { forceRefresh = false } = {}) {
     const slug = movie.slug || movie.id;
     const title = movie.title || '';
     const cacheKey = `streams_${normalizeMovieKey(slug || title)}`;
+    if (forceRefresh) {
+      responseCache.delete(cacheKey);
+    }
 
     const data = await apiGet(
       `/api/streams?url=${encodeURIComponent(slug)}&title=${encodeURIComponent(title)}`,
@@ -2026,7 +2470,7 @@
     };
   }
 
-  async function playFromScraper(movie, preferredIdx = 0) {
+  async function playFromScraper(movie, preferredIdx = null, { forceRefresh = false } = {}) {
     if (!movie) return;
     Player.currentMovie = movie;
     Player.servers = [];
@@ -2038,21 +2482,24 @@
       epSel.hidden = true;
       epSel.innerHTML = '';
     }
+    const nextBtn = $('#player-next-ep-btn');
+    if (nextBtn) nextBtn.hidden = true;
 
     // Reset subtitle track for new movie
     const track = $('#player-vtt-track');
     track.removeAttribute('src');
     const subSel = $('#player-sub-select');
     subSel.value = 'off';
+    $('#player-cc-btn')?.classList.remove('active');
 
     Player.openModal(movie.title, 'HDHub4u');
     Player.showLoading(`Connecting to HDHub4u server for "${movie.title}"...`);
 
     try {
-      const resolved = await resolveMovieStreams(movie);
+      const resolved = await resolveMovieStreams(movie, { forceRefresh });
       if (!resolved.servers.length) {
         const msg = 'No direct playable stream is currently available on HDHub4u for this title.';
-        Player.showError(msg, () => playFromScraper(movie, preferredIdx));
+        Player.showError(msg, () => playFromScraper(movie, preferredIdx, { forceRefresh: true }));
         return;
       }
 
@@ -2071,12 +2518,21 @@
         epSel.hidden = false;
       }
 
-      const startIdx = Math.min(preferredIdx, Player.servers.length - 1);
-      Player.loadServerAt(startIdx);
+      let startIdx = 0;
+      if (typeof preferredIdx === 'number' && !Number.isNaN(preferredIdx)) {
+        startIdx = Math.max(0, Math.min(preferredIdx, Player.servers.length - 1));
+      } else if (isSeries) {
+        const latest = PlaybackProgress.getLatestForTitle(movie);
+        if (latest && typeof latest.epIdx === 'number' && latest.epIdx < Player.servers.length) {
+          startIdx = latest.epIdx;
+        }
+      }
+
+      Player.loadServerAt(startIdx, null);
     } catch (err) {
       Player.showError(
         `Could not connect to HDHub4u: ${err.message}`,
-        () => playFromScraper(movie, preferredIdx)
+        () => playFromScraper(movie, preferredIdx, { forceRefresh: true })
       );
     }
   }
