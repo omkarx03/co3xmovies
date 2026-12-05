@@ -5,6 +5,7 @@ npm-debug.log*
 # Environment & secrets
 .env
 .env.local
+.vercel
 
 # Runtime database & uploaded test artifacts
 db/cinestream.json

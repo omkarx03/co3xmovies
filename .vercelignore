@@ -1,0 +1,11 @@
+node_modules/
+.git/
+.vercel/
+.env
+.env.local
+db/cinestream.json
+db/*.tmp
+public/uploads/banners/*.gif
+public/uploads/posters/*.gif
+public/uploads/videos/*.mp4
+tests/
