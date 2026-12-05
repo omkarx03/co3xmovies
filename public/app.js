@@ -1180,8 +1180,18 @@
     subObjectUrl: null,
     watchdogTimer: null,
     controlsHideTimer: null,
+    CONTROLS_HIDE_MS: 3500,
+    lastMouseX: -1,
+    lastMouseY: -1,
     isSeeking: false,
     bound: false,
+
+    hideControls() {
+      clearTimeout(this.controlsHideTimer);
+      this.controlsHideTimer = null;
+      const modal = $('#player-modal');
+      if (modal) modal.classList.remove('is-controls-visible');
+    },
 
     showControls(autoHide = true) {
       const modal = $('#player-modal');
@@ -1189,12 +1199,18 @@
       if (!modal || modal.hidden) return;
       modal.classList.add('is-controls-visible');
       clearTimeout(this.controlsHideTimer);
-      if (autoHide && video && !video.paused && $('#player-error').hidden && $('#player-loading').hidden) {
+      this.controlsHideTimer = null;
+      if (autoHide && video && !video.paused && !this.isSeeking && $('#player-error').hidden && $('#player-loading').hidden) {
         this.controlsHideTimer = setTimeout(() => {
-          if (video && !video.paused && $('#player-error').hidden && $('#player-loading').hidden) {
-            modal.classList.remove('is-controls-visible');
+          this.controlsHideTimer = null;
+          if (!video || video.paused || this.isSeeking || !$('#player-error').hidden || !$('#player-loading').hidden) return;
+          const active = document.activeElement;
+          if (active && active.tagName === 'SELECT' && active.closest('.player-controls, .player-header')) {
+            this.showControls(true);
+            return;
           }
-        }, 2800);
+          modal.classList.remove('is-controls-visible');
+        }, this.CONTROLS_HIDE_MS);
       }
     },
 
@@ -1256,7 +1272,18 @@
         this.togglePlay();
         this.showControls();
       });
+      let touchRevealedAt = 0;
+      stage?.addEventListener('touchstart', () => {
+        if (!modal.classList.contains('is-controls-visible')) {
+          touchRevealedAt = Date.now();
+        }
+        this.showControls();
+      }, { passive: true });
       video.addEventListener('click', () => {
+        if (Date.now() - touchRevealedAt < 450) {
+          touchRevealedAt = 0;
+          return;
+        }
         this.togglePlay();
         this.showControls();
       });
@@ -1264,8 +1291,12 @@
         if (e.target.closest('.player-controls, .player-header, .player-overlay')) return;
         this.toggleFullscreen();
       });
-      stage?.addEventListener('mousemove', () => this.showControls());
-      stage?.addEventListener('touchstart', () => this.showControls(), { passive: true });
+      stage?.addEventListener('mousemove', (e) => {
+        if (e.clientX === this.lastMouseX && e.clientY === this.lastMouseY) return;
+        this.lastMouseX = e.clientX;
+        this.lastMouseY = e.clientY;
+        this.showControls();
+      });
 
       $('#player-back10-btn').addEventListener('click', () => {
         video.currentTime = Math.max(0, (video.currentTime || 0) - 10);
@@ -1311,6 +1342,7 @@
 
       $('#player-speed-select').addEventListener('change', (e) => {
         video.playbackRate = parseFloat(e.target.value) || 1;
+        e.target.blur();
         this.showControls();
       });
 
@@ -1321,6 +1353,7 @@
 
       $('#player-episode-select')?.addEventListener('change', (e) => {
         const idx = parseInt(e.target.value, 10);
+        e.target.blur();
         if (!Number.isNaN(idx) && this.servers[idx]) {
           this.loadServerAt(idx);
         }
@@ -1329,11 +1362,13 @@
       // Subtitles handling (WebVTT + Local .vtt/.srt converter)
       $('#player-sub-select').addEventListener('change', (e) => {
         const val = e.target.value;
+        e.target.blur();
         if (val === 'custom') {
           $('#player-sub-file').click();
           return;
         }
         this.applySubtitleMode(val);
+        this.showControls();
       });
 
       $('#player-sub-file').addEventListener('change', async (e) => {
@@ -1466,12 +1501,19 @@
     },
 
     hideLoading() {
-      $('#player-loading').hidden = true;
-      this.showControls();
+      const loadingEl = $('#player-loading');
+      if (!loadingEl || loadingEl.hidden) return;
+      loadingEl.hidden = true;
+      const modal = $('#player-modal');
+      const video = $('#video-player');
+      if (modal && modal.classList.contains('is-controls-visible') && video && !video.paused && !this.controlsHideTimer) {
+        this.showControls(true);
+      }
     },
 
     showError(msg, onRetry) {
-      this.hideLoading();
+      const loadingEl = $('#player-loading');
+      if (loadingEl) loadingEl.hidden = true;
       $('#player-error-text').textContent = msg;
       $('#player-error').hidden = false;
       $('#player-retry-btn').onclick = onRetry;
@@ -1517,6 +1559,8 @@
       sel.hidden = false;
       sel.onchange = () => {
         hls.currentLevel = parseInt(sel.value, 10);
+        sel.blur();
+        this.showControls();
       };
     },
 
@@ -1534,6 +1578,8 @@
         sel.hidden = false;
         sel.onchange = () => {
           hls.audioTrack = parseInt(sel.value, 10);
+          sel.blur();
+          this.showControls();
         };
         return;
       }
@@ -1554,6 +1600,8 @@
           for (let i = 0; i < video.audioTracks.length; i++) {
             video.audioTracks[i].enabled = i === idx;
           }
+          sel.blur();
+          this.showControls();
         };
         return;
       }
@@ -1660,6 +1708,8 @@
     openModal(movieTitle, badgeText = '') {
       this.init();
       const modal = $('#player-modal');
+      this.lastMouseX = -1;
+      this.lastMouseY = -1;
       $('#player-title').textContent = movieTitle || 'Now Playing';
       $('#player-quality-badge').textContent = badgeText;
       $('#player-quality-badge').hidden = !badgeText;

@@ -1580,9 +1580,7 @@ button {
 }
 
 .player-modal.is-controls-visible .player-header,
-.player-modal.is-controls-visible .player-controls,
-.player-controls:hover,
-.player-header:hover {
+.player-modal.is-controls-visible .player-controls {
   opacity: 1;
   pointer-events: auto;
 }
