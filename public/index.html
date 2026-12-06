@@ -52,27 +52,8 @@
         </button>
       </nav>
 
-      <!-- Search Bar & HDHub4u Server Status -->
+      <!-- HDHub4u Server Status & Mobile Menu -->
       <div class="nav-right">
-        <div class="search-wrap" id="search-wrap">
-          <form class="search-form" id="search-form" role="search" autocomplete="off">
-            <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <circle cx="11" cy="11" r="8"></circle>
-              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-            </svg>
-            <input
-              type="search"
-              id="search-input"
-              class="search-input"
-              placeholder="Search global movies, series... ( / )"
-              aria-label="Search worldwide movies and web series"
-            >
-            <button type="button" class="search-clear-btn" id="search-clear-btn" aria-label="Clear search" hidden>&times;</button>
-          </form>
-          <!-- Instant Quick Search Dropdown -->
-          <div class="search-quick-dropdown" id="search-quick-dropdown" hidden></div>
-        </div>
-
         <div class="server-pill" id="live-status-pill" title="HDHub4u Direct Server Status">
           <span class="node-status-dot" id="live-status-dot"></span>
           <span class="server-pill-label">HDHub4u</span>
@@ -326,28 +307,74 @@
     </section>
 
     <!-- ============================================================
-         VIEW 4: SEARCH RESULTS
+         VIEW 4: FULL-SCREEN SEARCH PAGE
          ============================================================ -->
-    <section class="page-view" id="view-search" aria-label="Search Results">
-      <div class="page-header">
-        <div>
-          <h1 class="page-title" id="search-results-title">Search Results</h1>
-          <p class="page-subtitle" id="search-results-subtitle"></p>
-        </div>
-        <div class="search-status-inline" id="search-loading" hidden>
-          <span class="spinner-sm"></span>
-          <span>Searching HDHub4u...</span>
-        </div>
-      </div>
+    <section class="page-view search-fullscreen" id="view-search" aria-label="Search Movies" role="dialog" aria-modal="true">
+      <div class="search-fs-shell">
+        <div class="search-fs-sticky">
+          <header class="search-fs-header">
+            <button type="button" class="search-fs-icon-btn" id="search-back-btn" aria-label="Back">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="19" y1="12" x2="5" y2="12"></line>
+                <polyline points="12 19 5 12 12 5"></polyline>
+              </svg>
+            </button>
+            <h1 class="search-fs-title">Search Movies</h1>
+            <button type="button" class="search-fs-icon-btn" id="search-close-btn" aria-label="Close Search">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          </header>
 
-      <div class="poster-grid" id="grid-search"></div>
+          <form class="search-fs-form" id="search-form" role="search" autocomplete="off">
+            <svg class="search-fs-input-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input
+              type="search"
+              id="search-input"
+              class="search-fs-input"
+              placeholder="Search movies..."
+              aria-label="Search worldwide movies, series, and anime"
+            >
+            <button type="button" class="search-fs-clear-btn" id="search-clear-btn" aria-label="Clear search" hidden>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          </form>
 
-      <div class="empty-state" id="search-empty" hidden>
-        <p class="empty-title" id="search-empty-title">No matching movies found</p>
-        <p class="empty-text" id="search-empty-text">Try searching with a different title or keyword.</p>
-        <div class="empty-actions">
-          <button type="button" class="btn btn-yellow-outline" id="search-retry-btn" hidden>Retry Search</button>
-          <button type="button" class="btn btn-dark" data-nav="home">Back to Home</button>
+          <div class="search-fs-filters" id="search-filter-bar" role="tablist" aria-label="Filter Search Results">
+            <button type="button" class="search-filter-pill active" data-search-filter="all">All</button>
+            <button type="button" class="search-filter-pill" data-search-filter="movies">Movies</button>
+            <button type="button" class="search-filter-pill" data-search-filter="series">Series</button>
+            <button type="button" class="search-filter-pill" data-search-filter="anime">Anime</button>
+          </div>
+
+          <div class="search-fs-meta">
+            <div class="search-fs-meta-left">
+              <h2 class="search-results-heading" id="search-results-title">Search Results</h2>
+              <div class="search-status-inline" id="search-loading" hidden>
+                <span class="spinner-sm"></span>
+              </div>
+            </div>
+            <span class="search-found-count" id="search-results-subtitle">Found: 0</span>
+          </div>
+        </div>
+
+        <div class="poster-grid search-fs-grid" id="grid-search"></div>
+
+        <div class="empty-state" id="search-empty" hidden>
+          <p class="empty-title" id="search-empty-title">No matching movies found</p>
+          <p class="empty-text" id="search-empty-text">Try searching with a different title or keyword.</p>
+          <div class="empty-actions">
+            <button type="button" class="btn btn-yellow-outline" id="search-retry-btn" hidden>Retry Search</button>
+            <button type="button" class="btn btn-dark" id="search-empty-back-btn">Back</button>
+          </div>
         </div>
       </div>
     </section>
@@ -801,13 +828,45 @@
     </div>
   </div>
 
-  <!-- Mobile Bottom Navigation -->
-  <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Mobile Navigation">
-    <button type="button" class="bottom-btn active" data-page="home">Home</button>
-    <button type="button" class="bottom-btn" data-page="movies">Movies</button>
-    <button type="button" class="bottom-btn" data-page="series">Series</button>
-    <button type="button" class="bottom-btn" data-page="downloads">Downloads</button>
-    <button type="button" class="bottom-btn" data-page="watchlist">Watchlist</button>
+  <!-- Bottom Navigation Bar (Search Icon + Page Tabs) -->
+  <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Bottom Navigation">
+    <button type="button" class="bottom-btn active" data-page="home">
+      <svg class="bottom-btn-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1V9.5z"/>
+      </svg>
+      <span>Home</span>
+    </button>
+    <button type="button" class="bottom-btn" data-page="movies">
+      <svg class="bottom-btn-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+        <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+        <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+        <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+      </svg>
+      <span>Movies</span>
+    </button>
+    <button type="button" class="bottom-btn bottom-search-btn" id="bottom-search-btn" data-page="search" aria-label="Open Fullscreen Search">
+      <svg class="bottom-btn-icon" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7.5"></circle>
+        <line x1="20" y1="20" x2="16.5" y2="16.5"></line>
+      </svg>
+      <span>Search</span>
+    </button>
+    <button type="button" class="bottom-btn" data-page="series">
+      <svg class="bottom-btn-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="2" y="7" width="20" height="14" rx="2"/>
+        <polyline points="17 2 12 7 7 2"/>
+      </svg>
+      <span>Series</span>
+    </button>
+    <button type="button" class="bottom-btn" data-page="downloads">
+      <svg class="bottom-btn-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+        <polyline points="7 10 12 15 17 10"/>
+        <line x1="12" y1="15" x2="12" y2="3"/>
+      </svg>
+      <span>Downloads</span>
+    </button>
   </nav>
 
   <!-- Toast Container -->

@@ -234,6 +234,10 @@
     searchDebounce: null,
     searchAbort: null,
     lastSearchQuery: '',
+    searchFilter: 'all',
+    searchRawResults: [],
+    searchBrowsePool: [],
+    searchReturnPage: 'home',
     dlFilter: 'all',
     watchlist: loadWatchlist()
   };
@@ -392,6 +396,9 @@
   function showPage(pageName, updateHash = true) {
     if (state.currentPage !== pageName) {
       state.previousPage = state.currentPage;
+      if (pageName === 'search' && state.currentPage !== 'search') {
+        state.searchReturnPage = state.currentPage || 'home';
+      }
       state.currentPage = pageName;
     }
 
@@ -402,6 +409,8 @@
       }
     }
 
+    document.body.classList.toggle('search-open', pageName === 'search');
+
     $$('.page-view').forEach((el) => el.classList.remove('active'));
     const target = $(`#view-${pageName}`);
     if (target) target.classList.add('active');
@@ -409,17 +418,20 @@
     $$('.nav-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.page === pageName));
     $$('.bottom-btn').forEach((btn) => btn.classList.toggle('active', btn.dataset.page === pageName));
 
-    // Close mobile drawer & quick search dropdown
+    // Close mobile drawer
     const navLinks = $('#nav-links');
     const menuBtn = $('#mobile-menu-btn');
     if (navLinks && navLinks.classList.contains('open')) {
       navLinks.classList.remove('open');
       if (menuBtn) menuBtn.setAttribute('aria-expanded', 'false');
     }
-    const qDrop = $('#search-quick-dropdown');
-    if (qDrop) qDrop.hidden = true;
 
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (pageName !== 'search') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      const searchEl = $('#view-search');
+      if (searchEl) searchEl.scrollTop = 0;
+    }
 
     if (pageName === 'movies' && $('#grid-movies').children.length === 0) {
       loadMoviesCatalog(state.moviesCat, true);
@@ -899,11 +911,142 @@
   }
 
   // ========================================================================
-  // FAST DEBOUNCED SCRAPER SEARCH
+  // FULL-SCREEN SEARCH PAGE & LIVE FILTERING (ALL / MOVIES / SERIES / ANIME)
   // ========================================================================
+  function itemMatchesSearchFilter(item, filter) {
+    if (!item || !filter || filter === 'all') return true;
+    const hay = `${item.title || ''} ${item.full_title || ''} ${item.caption || ''} ${item.slug || ''}`.toLowerCase();
+    const isSeriesItem = item.media_type === 'tv' || /\b(season\s*\d+|s\d{1,2}\b|web[\s-]*series|episode|ep\s*\d+|kdrama|k-drama)\b/i.test(hay);
+    const isAnimeItem = /\b(anime|crunchyroll|donghua|sub[\s+]*dub|naruto|one piece|jujutsu|demon slayer|attack on titan|solo leveling|dragon ball|bleach|chainsaw man|death note|my hero|tokyo revengers|black clover|hunter x hunter)\b/i.test(hay)
+      || /anime/i.test(item.slug || '')
+      || /anime/i.test(item.caption || '');
+    if (filter === 'movies') return !isSeriesItem;
+    if (filter === 'series') return isSeriesItem;
+    if (filter === 'anime') return isAnimeItem;
+    return true;
+  }
+
+  function renderSearchView() {
+    const query = ($('#search-input')?.value || '').trim();
+    const filter = state.searchFilter || 'all';
+    const titleEl = $('#search-results-title');
+    const subEl = $('#search-results-subtitle');
+    const grid = $('#grid-search');
+    const emptyEl = $('#search-empty');
+    const emptyTitle = $('#search-empty-title');
+    const emptyText = $('#search-empty-text');
+    const retryBtn = $('#search-retry-btn');
+
+    const sourceList = query ? state.searchRawResults : state.searchBrowsePool;
+    const filtered = sourceList.filter((item) => itemMatchesSearchFilter(item, filter));
+
+    if (emptyEl) emptyEl.hidden = true;
+    if (retryBtn) retryBtn.hidden = true;
+
+    const filterTitles = {
+      all: query ? 'Search Results' : 'Popular & Trending',
+      movies: query ? 'Search Results' : 'Popular Movies',
+      series: query ? 'Search Results' : 'Popular Series',
+      anime: query ? 'Search Results' : 'Popular Anime'
+    };
+    if (titleEl) titleEl.textContent = filterTitles[filter] || 'Search Results';
+    if (subEl) subEl.textContent = `Found: ${filtered.length}`;
+
+    if (filtered.length === 0) {
+      if (grid) grid.innerHTML = '';
+      if (emptyTitle) {
+        emptyTitle.textContent = query
+          ? `No matching ${filter === 'all' ? 'titles' : filter} found`
+          : `No ${filter === 'all' ? 'titles' : filter} loaded yet`;
+      }
+      if (emptyText) {
+        emptyText.textContent = query
+          ? 'Try another filter tab or search with a different title.'
+          : 'Type a movie, web series, or anime name above to search.';
+      }
+      if (emptyEl) emptyEl.hidden = false;
+      return;
+    }
+
+    renderPosterCollection(grid, filtered);
+  }
+
+  async function loadDefaultSearchBrowse() {
+    const filter = state.searchFilter || 'all';
+    const loadingEl = $('#search-loading');
+    const grid = $('#grid-search');
+    const emptyEl = $('#search-empty');
+    if (emptyEl) emptyEl.hidden = true;
+
+    let endpoint = '/api/featured?limit=24';
+    if (filter === 'series') endpoint = '/api/category?cat=web-series&page=1';
+    else if (filter === 'anime') endpoint = '/api/category?cat=anime&page=1';
+
+    let spinnerTimer = null;
+    if (grid && grid.children.length === 0) {
+      spinnerTimer = setTimeout(() => {
+        if (loadingEl) loadingEl.hidden = false;
+        renderSkeletons(grid, 6);
+      }, 150);
+    }
+
+    try {
+      const data = await apiGet(endpoint, { cacheKey: `search_browse_${filter}`, timeout: 15000 });
+      clearTimeout(spinnerTimer);
+      if (loadingEl) loadingEl.hidden = true;
+      const items = deduplicateItems((data?.results || []).map(normalizeItem).filter(Boolean));
+      state.searchBrowsePool = items;
+      if (!($('#search-input')?.value || '').trim()) {
+        renderSearchView();
+      }
+    } catch {
+      clearTimeout(spinnerTimer);
+      if (loadingEl) loadingEl.hidden = true;
+      if (!($('#search-input')?.value || '').trim()) {
+        renderSearchView();
+      }
+    }
+  }
+
+  function openSearchPage() {
+    if (state.currentPage !== 'search') {
+      state.searchReturnPage = state.currentPage || 'home';
+    }
+    showPage('search');
+
+    const searchInput = $('#search-input');
+    const clearBtn = $('#search-clear-btn');
+    const curVal = searchInput?.value || '';
+    if (clearBtn) clearBtn.hidden = !curVal.trim();
+
+    if (curVal.trim().length >= 2 && state.searchRawResults.length > 0) {
+      renderSearchView();
+    } else if (curVal.trim().length >= 2) {
+      executeSearch(curVal.trim());
+    } else {
+      loadDefaultSearchBrowse();
+    }
+
+    requestAnimationFrame(() => {
+      searchInput?.focus();
+    });
+  }
+
+  function closeSearchPage() {
+    if (state.searchAbort) state.searchAbort.abort();
+    const target = state.searchReturnPage && !['search', 'details'].includes(state.searchReturnPage)
+      ? state.searchReturnPage
+      : 'home';
+    showPage(target);
+  }
+
   async function executeSearch(query) {
     const clean = query.trim();
-    if (!clean) return;
+    if (!clean) {
+      state.searchRawResults = [];
+      loadDefaultSearchBrowse();
+      return;
+    }
 
     state.lastSearchQuery = clean;
     if (state.searchAbort) {
@@ -911,7 +1054,9 @@
     }
     state.searchAbort = new AbortController();
 
-    showPage('search');
+    if (state.currentPage !== 'search') {
+      showPage('search');
+    }
 
     const titleEl = $('#search-results-title');
     const subEl = $('#search-results-subtitle');
@@ -922,15 +1067,14 @@
     const emptyText = $('#search-empty-text');
     const retryBtn = $('#search-retry-btn');
 
-    if (titleEl) titleEl.textContent = `Search: "${clean}"`;
-    if (subEl) subEl.textContent = 'Searching backend scraper...';
+    if (titleEl) titleEl.textContent = 'Search Results';
+    if (subEl) subEl.textContent = 'Searching...';
     if (emptyEl) emptyEl.hidden = true;
     if (retryBtn) retryBtn.hidden = true;
 
-    // Show loading indicator only if request takes >150ms (keeps fast cached hits flicker-free)
     let spinnerTimer = setTimeout(() => {
       if (loadingEl) loadingEl.hidden = false;
-      renderSkeletons(grid, 8);
+      renderSkeletons(grid, 6);
     }, 150);
 
     try {
@@ -942,7 +1086,6 @@
       clearTimeout(spinnerTimer);
       if (loadingEl) loadingEl.hidden = true;
 
-      // Filter out unrelated local DB seed fallbacks and empty-search homepage dumps
       const qLower = clean.toLowerCase();
       const qTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
       const matchesTokens = (item) => {
@@ -959,28 +1102,20 @@
         })
       );
 
-      // Some mirror HTML search pages return ~50+ unrelated sidebar/home posts on 0 matches
       if (validResults.length > 24 && !validResults.some(matchesTokens)) {
         validResults = [];
       }
 
-      if (validResults.length === 0) {
-        grid.innerHTML = '';
-        if (subEl) subEl.textContent = '0 matches found';
-        if (emptyTitle) emptyTitle.textContent = `No results found for "${clean}"`;
-        if (emptyText) emptyText.textContent = 'Check the spelling or try a shorter movie or series title.';
-        if (emptyEl) emptyEl.hidden = false;
-      } else {
-        if (subEl) subEl.textContent = `${validResults.length} matching ${validResults.length === 1 ? 'title' : 'titles'} found`;
-        renderPosterCollection(grid, validResults);
-      }
+      state.searchRawResults = validResults;
+      renderSearchView();
     } catch (err) {
       clearTimeout(spinnerTimer);
       if (loadingEl) loadingEl.hidden = true;
       if (err.name === 'AbortError') return;
 
-      grid.innerHTML = '';
-      if (subEl) subEl.textContent = 'Search failed';
+      state.searchRawResults = [];
+      if (grid) grid.innerHTML = '';
+      if (subEl) subEl.textContent = 'Found: 0';
       if (emptyTitle) emptyTitle.textContent = 'Unable to complete search';
       if (emptyText) emptyText.textContent = `Scraper request error: ${err.message}`;
       if (retryBtn) {
@@ -994,85 +1129,6 @@
     }
   }
 
-  function hideQuickSearch() {
-    const drop = $('#search-quick-dropdown');
-    if (drop) {
-      drop.hidden = true;
-      drop.innerHTML = '';
-    }
-  }
-
-  async function renderQuickSearch(query) {
-    const drop = $('#search-quick-dropdown');
-    if (!drop || !query) return;
-
-    try {
-      const data = await apiGet(`/api/search?q=${encodeURIComponent(query)}`, {
-        cacheKey: `search_${query.toLowerCase()}`,
-        timeout: 12000
-      });
-      if (($('#search-input')?.value || '').trim().toLowerCase() !== query.toLowerCase()) return;
-
-      const qLower = query.toLowerCase();
-      const qTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
-      const matchesTokens = (item) => {
-        const hay = `${item.title} ${item.full_title} ${item.caption} ${item.slug}`.toLowerCase();
-        if (qTokens.length === 0) return hay.includes(qLower);
-        return qTokens.some((tok) => hay.includes(tok));
-      };
-
-      const raw = (data?.results || []).map(normalizeItem).filter(Boolean);
-      let items = deduplicateItems(raw);
-      if (items.length > 24 && !items.some(matchesTokens)) items = [];
-
-      if (items.length === 0) {
-        drop.innerHTML = `<div class="quick-search-item"><div class="quick-search-info"><div class="quick-search-sub">No matches for "${escapeHtml(query)}" on HDHub4u</div></div></div>`;
-        drop.hidden = false;
-        return;
-      }
-
-      drop.innerHTML = '';
-      const frag = document.createDocumentFragment();
-      items.slice(0, 5).forEach((item) => {
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.className = 'quick-search-item';
-        const typeLabel = item.media_type === 'tv' ? 'Web Series' : 'Movie';
-        const meta = [item.year, item.audio?.[0] || typeLabel, item.qualities?.[0]].filter(Boolean).join(' • ');
-        row.innerHTML = `
-          <img class="quick-search-thumb" src="${escapeHtml(item.poster || POSTER_FALLBACK)}" alt="" loading="lazy" />
-          <div class="quick-search-info">
-            <div class="quick-search-title">${escapeHtml(item.title)}</div>
-            <div class="quick-search-sub">${escapeHtml(meta || 'HDHub4u Direct')}</div>
-          </div>
-          <span class="tag-pill">${typeLabel}</span>
-        `;
-        const img = row.querySelector('img');
-        img.onerror = () => { img.src = POSTER_FALLBACK; };
-        row.addEventListener('click', () => {
-          hideQuickSearch();
-          openMovieDetails(item);
-        });
-        frag.appendChild(row);
-      });
-
-      const allBtn = document.createElement('button');
-      allBtn.type = 'button';
-      allBtn.className = 'quick-search-all';
-      allBtn.textContent = `View all ${items.length} results for "${query}" →`;
-      allBtn.addEventListener('click', () => {
-        hideQuickSearch();
-        executeSearch(query);
-      });
-      frag.appendChild(allBtn);
-
-      drop.appendChild(frag);
-      drop.hidden = false;
-    } catch {
-      hideQuickSearch();
-    }
-  }
-
   function onSearchInput(value) {
     clearTimeout(state.searchDebounce);
     const clearBtn = $('#search-clear-btn');
@@ -1080,26 +1136,18 @@
 
     const clean = value.trim();
     if (!clean) {
-      hideQuickSearch();
       if (state.searchAbort) state.searchAbort.abort();
-      if (state.currentPage === 'search') {
-        showPage(state.previousPage && state.previousPage !== 'search' ? state.previousPage : 'home');
-      }
+      state.searchRawResults = [];
+      loadDefaultSearchBrowse();
       return;
     }
 
     if (clean.length < 2) {
-      hideQuickSearch();
       return;
     }
 
     state.searchDebounce = setTimeout(() => {
-      if (state.currentPage === 'search') {
-        hideQuickSearch();
-        executeSearch(clean);
-      } else {
-        renderQuickSearch(clean);
-      }
+      executeSearch(clean);
     }, 280);
   }
 
@@ -4062,7 +4110,13 @@
     });
 
     $$('.bottom-btn').forEach((btn) => {
-      btn.addEventListener('click', () => showPage(btn.dataset.page));
+      btn.addEventListener('click', () => {
+        if (btn.dataset.page === 'search') {
+          openSearchPage();
+        } else {
+          showPage(btn.dataset.page);
+        }
+      });
     });
 
     // Hero carousel prev/next & hover pause
@@ -4136,40 +4190,52 @@
       $('#mobile-menu-btn').setAttribute('aria-expanded', String(expanded));
     });
 
-    // Search form, instant dropdown & live debounced search
+    // Full-screen Search Page controls, filters & live debounced search
     const searchInput = $('#search-input');
+    $('#search-back-btn')?.addEventListener('click', () => closeSearchPage());
+    $('#search-close-btn')?.addEventListener('click', () => closeSearchPage());
+    $('#search-empty-back-btn')?.addEventListener('click', () => closeSearchPage());
+
     $('#search-form')?.addEventListener('submit', (e) => {
       e.preventDefault();
       clearTimeout(state.searchDebounce);
-      hideQuickSearch();
-      const q = searchInput.value.trim();
+      const q = (searchInput?.value || '').trim();
       if (q) executeSearch(q);
+      else loadDefaultSearchBrowse();
     });
 
     searchInput?.addEventListener('input', (e) => onSearchInput(e.target.value));
     $('#search-clear-btn')?.addEventListener('click', () => {
-      searchInput.value = '';
-      hideQuickSearch();
+      if (searchInput) searchInput.value = '';
       onSearchInput('');
-      searchInput.focus();
+      searchInput?.focus();
     });
 
-    document.addEventListener('click', (e) => {
-      if (!e.target.closest('#search-wrap')) {
-        hideQuickSearch();
-      }
+    $$('#search-filter-bar .search-filter-pill').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        $$('#search-filter-bar .search-filter-pill').forEach((p) => p.classList.remove('active'));
+        pill.classList.add('active');
+        state.searchFilter = pill.dataset.searchFilter || 'all';
+        const q = (searchInput?.value || '').trim();
+        if (q) {
+          renderSearchView();
+        } else {
+          loadDefaultSearchBrowse();
+        }
+      });
     });
 
-    // Keyboard shortcut '/' to focus search, 'Escape' closes quick dropdown
+    // Keyboard shortcut '/' opens full-screen search, 'Escape' closes full-screen search
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') {
-        hideQuickSearch();
+      if (e.key === 'Escape' && state.currentPage === 'search' && $('#player-modal').hidden) {
+        closeSearchPage();
+        return;
       }
       if (e.key === '/' && $('#player-modal').hidden) {
         const tag = e.target?.tagName;
         if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
           e.preventDefault();
-          searchInput?.focus();
+          openSearchPage();
         }
       }
     });
