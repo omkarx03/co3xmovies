@@ -560,32 +560,62 @@ body.search-open {
 /* ==========================================================================
    SPLIT-FRAME CINEMATIC HERO SPOTLIGHT CAROUSEL
    ========================================================================== */
+@keyframes shimmerBg {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
 .hero-spotlight {
   position: relative;
   border-radius: var(--radius-lg);
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  background: #120e04;
+  border: 1px solid rgba(250, 204, 21, 0.24);
+  background: #0c0a04;
   margin-bottom: 36px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  min-height: 330px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.62);
 }
 
-.hero-bg {
+.hero-backdrop-wrap {
   position: absolute;
-  inset: -24px;
-  background-size: cover;
-  background-position: center 25%;
-  filter: blur(22px) saturate(1.15) brightness(0.45);
-  transform: scale(1.06);
-  transition: background-image 0.45s ease;
+  inset: 0;
+  overflow: hidden;
+  background: linear-gradient(110deg, #0d0a04 20%, #191306 50%, #09090b 80%);
+  background-size: 220% 100%;
+  animation: shimmerBg 2.2s linear infinite;
+}
+
+.hero-backdrop-wrap.is-loaded {
+  animation: none;
+}
+
+.hero-bg-img {
+  position: absolute;
+  right: 0;
+  top: 0;
+  width: 68%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 20%;
+  opacity: 0;
+  transition: opacity 0.45s ease, transform 6s ease-out;
+}
+
+.hero-bg-img.is-loaded {
+  opacity: 0.92;
+}
+
+.hero-spotlight:hover .hero-bg-img.is-loaded {
+  transform: scale(1.03);
 }
 
 .hero-scrim {
   position: absolute;
   inset: 0;
+  z-index: 1;
   background:
-    linear-gradient(100deg, rgba(7, 7, 9, 0.96) 24%, rgba(20, 15, 4, 0.82) 64%, rgba(7, 7, 9, 0.72) 100%),
-    linear-gradient(0deg, rgba(7, 7, 9, 0.9) 0%, transparent 45%);
+    linear-gradient(90deg, rgba(7, 7, 9, 0.98) 0%, rgba(7, 7, 9, 0.92) 34%, rgba(7, 7, 9, 0.54) 64%, rgba(7, 7, 9, 0.14) 100%),
+    linear-gradient(0deg, rgba(7, 7, 9, 0.92) 0%, rgba(7, 7, 9, 0.22) 38%, transparent 100%);
 }
 
 .hero-grid {
@@ -595,11 +625,11 @@ body.search-open {
   grid-template-columns: 1fr auto;
   align-items: center;
   gap: 28px;
-  padding: 32px 36px 40px;
+  padding: 32px 36px 42px;
 }
 
 .hero-inner {
-  max-width: 680px;
+  max-width: 660px;
 }
 
 .hero-tags {
@@ -612,14 +642,27 @@ body.search-open {
 .tag-pill {
   display: inline-flex;
   align-items: center;
-  padding: 3px 10px;
+  gap: 5px;
+  padding: 4px 11px;
   border-radius: 999px;
-  font-size: 0.73rem;
+  font-size: 0.74rem;
   font-weight: 700;
   letter-spacing: 0.03em;
   background: rgba(250, 204, 21, 0.14);
   color: var(--yellow);
-  border: 1px solid rgba(250, 204, 21, 0.28);
+  border: 1px solid rgba(250, 204, 21, 0.32);
+}
+
+.tag-pill-purple {
+  background: rgba(139, 92, 246, 0.2);
+  color: #e9d5ff;
+  border-color: rgba(167, 139, 250, 0.45);
+}
+
+.tag-pill-blue {
+  background: rgba(59, 130, 246, 0.18);
+  color: #bfdbfe;
+  border-color: rgba(96, 165, 250, 0.42);
 }
 
 .tag-pill-red {
@@ -630,11 +673,13 @@ body.search-open {
 
 .hero-title {
   font-family: var(--font-display);
-  font-size: clamp(1.65rem, 3.2vw, 2.55rem);
+  font-size: clamp(1.6rem, 3.2vw, 2.55rem);
   font-weight: 800;
   line-height: 1.12;
   letter-spacing: -0.02em;
   margin-bottom: 10px;
+  color: #ffffff;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.7);
 }
 
 .hero-meta {
@@ -643,13 +688,13 @@ body.search-open {
   gap: 10px;
   font-size: 0.9rem;
   font-weight: 500;
-  color: var(--text-secondary);
+  color: rgba(255, 255, 255, 0.88);
   margin-bottom: 12px;
 }
 
 .hero-desc {
   font-size: 0.94rem;
-  color: var(--text-muted);
+  color: rgba(255, 255, 255, 0.74);
   margin-bottom: 22px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -664,20 +709,32 @@ body.search-open {
 }
 
 .hero-poster-frame {
-  width: 190px;
+  width: 188px;
   aspect-ratio: 2 / 3;
   border-radius: 14px;
   overflow: hidden;
-  border: 1px solid rgba(250, 204, 21, 0.34);
-  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.65);
-  background: #0d0a04;
+  border: 1.5px solid rgba(250, 204, 21, 0.4);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.75);
+  background: linear-gradient(110deg, #110e06 25%, #1d1607 50%, #110e06 75%);
+  background-size: 220% 100%;
+  animation: shimmerBg 2s linear infinite;
   flex-shrink: 0;
+}
+
+.hero-poster-frame.is-loaded {
+  animation: none;
 }
 
 .hero-poster-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  opacity: 0;
+  transition: opacity 0.36s ease;
+}
+
+.hero-poster-img.is-loaded {
+  opacity: 1;
 }
 
 .hero-nav-controls {
@@ -846,15 +903,27 @@ body.search-open {
 .card-poster-box {
   position: relative;
   aspect-ratio: 2 / 3;
-  background: #0d0b05;
+  background: linear-gradient(110deg, #100d05 25%, #1d1607 50%, #100d05 75%);
+  background-size: 220% 100%;
+  animation: shimmerBg 2.1s linear infinite;
   overflow: hidden;
+}
+
+.card-poster-box.is-loaded {
+  animation: none;
+  background: #0d0b05;
 }
 
 .card-poster-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transition: transform 0.32s var(--ease);
+  opacity: 0;
+  transition: opacity 0.32s ease, transform 0.32s var(--ease);
+}
+
+.card-poster-img.is-loaded {
+  opacity: 1;
 }
 
 .movie-card:hover .card-poster-img {
@@ -2588,8 +2657,12 @@ body.search-open {
     grid-template-columns: repeat(3, 1fr);
   }
 
+  .hero-bg-img {
+    width: 78%;
+  }
+
   .hero-poster-frame {
-    width: 155px;
+    width: 152px;
   }
 }
 
@@ -2633,13 +2706,46 @@ body.search-open {
     gap: 12px;
   }
 
+  .hero-spotlight {
+    min-height: 290px;
+  }
+
+  .hero-bg-img {
+    width: 100%;
+    height: 74%;
+    object-position: center top;
+  }
+
+  .hero-scrim {
+    background:
+      linear-gradient(180deg, rgba(7, 7, 9, 0.16) 0%, rgba(7, 7, 9, 0.62) 44%, rgba(7, 7, 9, 0.96) 76%, #070709 100%),
+      linear-gradient(90deg, rgba(7, 7, 9, 0.72) 0%, rgba(7, 7, 9, 0.25) 60%, transparent 100%);
+  }
+
   .hero-grid {
-    grid-template-columns: 1fr;
-    padding: 20px 18px 46px;
+    grid-template-columns: 1fr 94px;
+    align-items: end;
+    gap: 12px;
+    padding: 96px 16px 46px;
+  }
+
+  .hero-title {
+    font-size: 1.38rem;
+  }
+
+  .hero-desc {
+    font-size: 0.84rem;
+    margin-bottom: 14px;
+  }
+
+  .hero-actions .btn-lg {
+    padding: 9px 14px;
+    font-size: 0.82rem;
   }
 
   .hero-poster-frame {
-    display: none;
+    width: 94px;
+    border-radius: 10px;
   }
 
   .hero-nav-controls {

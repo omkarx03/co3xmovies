@@ -77,9 +77,11 @@
          VIEW 1: HOME
          ============================================================ -->
     <section class="page-view active" id="view-home" aria-label="Homepage">
-      <!-- Featured Spotlight Split-Frame Carousel -->
+      <!-- Featured New Movie Spotlight Split-Frame Carousel -->
       <div class="hero-spotlight" id="hero-spotlight" hidden>
-        <div class="hero-bg" id="hero-bg"></div>
+        <div class="hero-backdrop-wrap" id="hero-bg">
+          <img id="hero-bg-img" class="hero-bg-img" alt="" referrerpolicy="no-referrer" decoding="async">
+        </div>
         <div class="hero-scrim"></div>
 
         <div class="hero-grid">
@@ -99,7 +101,7 @@
           </div>
 
           <div class="hero-poster-frame">
-            <img id="hero-poster-img" class="hero-poster-img" alt="" decoding="async">
+            <img id="hero-poster-img" class="hero-poster-img" alt="" referrerpolicy="no-referrer" decoding="async">
           </div>
         </div>
 
@@ -142,12 +144,12 @@
         <div class="poster-row" id="row-trending"></div>
       </section>
 
-      <!-- 3. Latest Movies -->
+      <!-- 3. New Releases -->
       <section class="home-section" id="section-latest">
         <div class="section-header">
           <div class="section-title-wrap">
             <span class="section-accent-bar"></span>
-            <h2 class="section-title">Latest Movies</h2>
+            <h2 class="section-title">New Releases</h2>
           </div>
           <div class="section-controls">
             <button type="button" class="shelf-arrow-btn" data-scroll="row-latest" data-dir="-1" aria-label="Scroll Latest left">‹</button>
@@ -421,7 +423,7 @@
 
           <div class="detail-hero-layout">
             <div class="detail-poster-wrap">
-              <img id="detail-poster" class="detail-poster" alt="" decoding="async">
+              <img id="detail-poster" class="detail-poster" alt="" referrerpolicy="no-referrer" decoding="async">
             </div>
 
             <div class="detail-info">

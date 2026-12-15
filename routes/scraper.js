@@ -11,20 +11,20 @@ const scraper = require('../scraper/hdhub4u_scraper');
 const httpsAgent = new https.Agent({
   keepAlive: true,
   keepAliveMsecs: 30000,
-  maxSockets: 6,
-  maxFreeSockets: 6,
+  maxSockets: 24,
+  maxFreeSockets: 12,
   scheduling: 'lifo',
-  timeout: 10000,
+  timeout: 9000,
   rejectUnauthorized: false
 });
 
 const httpAgent = new http.Agent({
   keepAlive: true,
   keepAliveMsecs: 30000,
-  maxSockets: 6,
-  maxFreeSockets: 6,
+  maxSockets: 24,
+  maxFreeSockets: 12,
   scheduling: 'lifo',
-  timeout: 10000
+  timeout: 9000
 });
 
 // High-Throughput RAM Caches (bounded LRU)
@@ -369,21 +369,25 @@ router.get('/poster', async (req, res) => {
       return res.status(400).json({ status: 'error', message: "Missing 'title' or 'url' parameter" });
     }
 
-    let poster = '';
+    let artwork = { poster: '', backdrop: '' };
     if (title) {
-      poster = await scraper.lookupOfficialPoster({ title, year, mediaType: type });
+      artwork = await scraper.lookupOfficialArtwork({ title, year, mediaType: type });
     }
-    if (!poster && urlParam) {
+    if (!artwork.poster && urlParam) {
       const det = await scraper.getDetails(urlParam, title);
-      if (det?.poster) poster = det.poster;
+      if (det?.poster) {
+        artwork.poster = det.poster;
+        artwork.backdrop = artwork.backdrop || scraper.toBackdropUrl(det.poster);
+      }
     }
 
-    if (poster) {
+    if (artwork.poster || artwork.backdrop) {
       res.set('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=1800');
     }
     res.json({
       status: 'success',
-      poster: poster || ''
+      poster: artwork.poster || '',
+      backdrop: artwork.backdrop || ''
     });
   } catch (err) {
     res.status(500).json({ status: 'error', message: err.message });
@@ -643,7 +647,7 @@ router.get('/proxy', async (req, res) => {
           activeStallTimer = null;
           if (!proxyReq.destroyed) proxyReq.destroy(new Error('Upstream stream stalled mid-transfer'));
           if (!res.writableEnded) res.destroy();
-        }, 7500);
+        }, 5500);
       };
 
       const upstreamCt = (proxyRes.headers['content-type'] || '').toLowerCase();
@@ -809,7 +813,7 @@ router.get('/proxy', async (req, res) => {
         return attemptProxy(useIpv4Only, retryCount + 1, currentTarget, redirectCount);
       }
       if (!res.headersSent) res.status(504).json({ error: 'Stream gateway header timeout' });
-    }, 8500);
+    }, 6500);
 
     proxyReq.on('error', (err) => {
       clearActiveTimers();

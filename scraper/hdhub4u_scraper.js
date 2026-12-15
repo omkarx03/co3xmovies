@@ -283,10 +283,22 @@ function normalizePosterUrl(rawUrl, activeDom = FALLBACK_SITE_DOMAIN) {
     'https://image.tmdb.org/t/p/$1'
   );
   s = s.replace(
-    /^https:\/\/image\.tmdb\.org\/t\/p\/(?:w92|w154|w185|w188_and_h282_face|w300)\/(.*)$/i,
+    /^https:\/\/image\.tmdb\.org\/t\/p\/(?:w92|w154|w185|w188_and_h282_face|w200|w220|w300|w342)\/(.*)$/i,
     'https://image.tmdb.org/t/p/w500/$1'
   );
   return s;
+}
+
+function toBackdropUrl(rawUrl, activeDom = FALLBACK_SITE_DOMAIN) {
+  const clean = normalizePosterUrl(rawUrl, activeDom);
+  if (!clean) return '';
+  if (/image\.tmdb\.org\/t\/p\//i.test(clean)) {
+    return clean.replace(/\/t\/p\/[^/]+\//i, '/t/p/w780/');
+  }
+  if (/m\.media-amazon\.com\/images\//i.test(clean)) {
+    return clean.replace(/\._V1_[^.]*\.jpg$/i, '._V1_SX1000.jpg');
+  }
+  return clean;
 }
 
 function extractImgUrlsFromTag(imgTag, activeDom, forPoster = true) {
@@ -323,75 +335,112 @@ function cleanMovieTitleForLookup(rawTitle) {
   return clean;
 }
 
-async function lookupOfficialPoster({ title = '', year = null, mediaType = '' } = {}) {
+async function lookupOfficialArtwork({ title = '', year = null, mediaType = '' } = {}) {
   const cleanTitle = cleanMovieTitleForLookup(title);
-  if (!cleanTitle || cleanTitle.length < 2) return '';
+  if (!cleanTitle || cleanTitle.length < 2) return { poster: '', backdrop: '' };
 
-  const cacheKey = `${cleanTitle.toLowerCase()}|${year || ''}|${mediaType || ''}`;
+  const cacheKey = `art|${cleanTitle.toLowerCase()}|${year || ''}|${mediaType || ''}`;
   const cached = _POSTER_CACHE.get(cacheKey);
   if (cached && (Date.now() - cached.ts < POSTER_CACHE_TTL)) {
-    return cached.url;
+    return cached.val;
   }
 
-  let resolved = '';
+  let poster = '';
+  let backdrop = '';
 
-  // 1. TMDB API when API key is configured
   if (tmdbService && tmdbService.hasApiKey()) {
     try {
       const res = await tmdbService.searchMovies(cleanTitle, 1);
       const hit = (res?.movies || []).find((m) => m.poster_url && !m.poster_url.includes('unsplash.com'));
-      if (hit?.poster_url) resolved = normalizePosterUrl(hit.poster_url);
+      if (hit?.poster_url) poster = normalizePosterUrl(hit.poster_url);
+      if (hit?.backdrop_url && !hit.backdrop_url.includes('unsplash.com')) {
+        backdrop = hit.backdrop_url.replace(/\/original\//i, '/w1280/');
+      }
     } catch { }
   }
 
-  // 2. Official IMDb fast public suggestion index (no key required, high Indian + Global 4K coverage)
-  if (!resolved) {
+  if (!poster) {
     try {
       const imdbData = await httpRequest(
         `https://v3.sg.media-imdb.com/suggestion/x/${encodeURIComponent(cleanTitle)}.json`,
-        { isJson: true, timeout: 4500, retries: 0 }
+        { isJson: true, timeout: 4200, retries: 0 }
       );
       const list = Array.isArray(imdbData?.d) ? imdbData.d : [];
       const candidates = list.filter((x) => x?.i?.imageUrl && (!x.qid || /movie|tvSeries|tvMiniSeries|tvMovie|short/i.test(x.qid)));
-      let best = null;
-      if (year) {
-        best = candidates.find((x) => String(x.y || '') === String(year));
-      }
+      let best = year ? candidates.find((x) => String(x.y || '') === String(year)) : null;
       if (!best) best = candidates[0];
       if (best?.i?.imageUrl) {
-        resolved = best.i.imageUrl.replace(/\._V1_.*\.jpg$/i, '._V1_SX500.jpg');
+        poster = best.i.imageUrl.replace(/\._V1_.*\.jpg$/i, '._V1_SX500.jpg');
+        if (!backdrop) {
+          backdrop = best.i.imageUrl.replace(/\._V1_.*\.jpg$/i, '._V1_SX1000.jpg');
+        }
       }
     } catch { }
   }
 
-  // 3. TVMaze / iTunes fallback
-  if (!resolved && mediaType === 'tv') {
+  if (!poster && mediaType === 'tv') {
     try {
       const tv = await httpRequest(
         `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(cleanTitle)}`,
         { isJson: true, timeout: 4000, retries: 0 }
       );
       if (tv?.image?.original || tv?.image?.medium) {
-        resolved = tv.image.original || tv.image.medium;
+        poster = tv.image.medium || tv.image.original;
+        if (!backdrop) backdrop = tv.image.original || poster;
       }
     } catch { }
   }
 
-  if (!resolved) {
+  if (!poster) {
     try {
       const it = await httpRequest(
         `https://itunes.apple.com/search?term=${encodeURIComponent(cleanTitle)}&media=movie&limit=3`,
         { isJson: true, timeout: 4000, retries: 0 }
       );
       const art = it?.results?.[0]?.artworkUrl100;
-      if (art) resolved = art.replace(/100x100bb/i, '600x900bb');
+      if (art) {
+        poster = art.replace(/100x100bb/i, '600x900bb');
+        if (!backdrop) backdrop = art.replace(/100x100bb/i, '1200x1200bb');
+      }
     } catch { }
   }
 
-  if (resolved) {
-    _POSTER_CACHE.set(cacheKey, { ts: Date.now(), url: resolved });
+  if (!backdrop && poster) {
+    backdrop = toBackdropUrl(poster);
   }
-  return resolved;
+
+  const out = { poster, backdrop };
+  if (poster || backdrop) {
+    _POSTER_CACHE.set(cacheKey, { ts: Date.now(), val: out });
+  }
+  return out;
+}
+
+async function lookupOfficialPoster(opts = {}) {
+  const art = await lookupOfficialArtwork(opts);
+  return art.poster || '';
+}
+
+async function enrichMissingPosters(items, maxLookups = 10) {
+  if (!Array.isArray(items) || items.length === 0) return items;
+  const missing = items.filter((r) => r && !r.poster).slice(0, maxLookups);
+  if (missing.length > 0) {
+    await Promise.allSettled(
+      missing.map(async (item) => {
+        const art = await lookupOfficialArtwork({
+          title: item.title || item.full_title,
+          year: item.year,
+          mediaType: item.media_type
+        });
+        if (art.poster) {
+          item.poster = art.poster;
+          item.image = art.poster;
+          item.backdrop = art.backdrop || toBackdropUrl(art.poster);
+        }
+      })
+    );
+  }
+  return items;
 }
 
 function formatMediaItem(raw, currentDomain) {
@@ -441,6 +490,7 @@ function formatMediaItem(raw, currentDomain) {
   });
 
   const poster = normalizePosterUrl(raw.image || raw.poster || raw.post_thumbnail || '', currentDomain);
+  const backdrop = poster ? toBackdropUrl(poster, currentDomain) : '';
 
   return {
     title: displayTitle,
@@ -449,6 +499,7 @@ function formatMediaItem(raw, currentDomain) {
     detail_url: slug,
     image: poster,
     poster,
+    backdrop,
     year,
     caption,
     media_type: isShow ? 'tv' : 'movie',
@@ -536,14 +587,16 @@ async function getTrending(limit = 20) {
   const ping = await fetchPingData();
   const rawTrending = ping.tr || [];
   const dom = await getActiveDomain();
-  return rawTrending.map(item => formatMediaItem(item, dom)).slice(0, limit);
+  const list = rawTrending.map(item => formatMediaItem(item, dom)).slice(0, limit);
+  return await enrichMissingPosters(list, 8);
 }
 
 async function getFeatured(limit = 30) {
   const ping = await fetchPingData();
   const rawFeatured = ping.fb || [];
   const dom = await getActiveDomain();
-  return rawFeatured.map(item => formatMediaItem(item, dom)).slice(0, limit);
+  const list = rawFeatured.map(item => formatMediaItem(item, dom)).slice(0, limit);
+  return await enrichMissingPosters(list, 10);
 }
 
 async function search(query, page = 1) {
@@ -803,6 +856,8 @@ async function getCategory(category = 'web-series', page = 1) {
   if (results.length === 0 && cleanCat !== 'all') {
     results = await search(cleanCat.replace(/-/g, ' '), page);
   }
+
+  await enrichMissingPosters(results, 8);
 
   if (results.length > 0) {
     cacheSet(cacheKey, results);
@@ -1562,8 +1617,22 @@ async function getStreams(slugOrUrl, fallbackTitle = '') {
     ? await getActiveDomain()
     : FALLBACK_SITE_DOMAIN;
 
+  const orderedPlayers = details.media_type === 'tv'
+    ? players
+    : [...players].sort((a, b) => {
+        const rank = (p) => {
+          const u = `${p.embed_url || ''} ${p.file_url || ''}`.toLowerCase();
+          if (/play4u|playdrive/i.test(u)) return 4;
+          if (/hubstream|turboembed|turbovio/i.test(u)) return 3;
+          if (/vidaraa|oafsuwb/i.test(u)) return 2;
+          if (/hdstream4u/i.test(u)) return 1;
+          return 0;
+        };
+        return rank(b) - rank(a);
+      });
+
   // Resolve streams in controlled concurrent batches of 4 for maximum speed & zero rate-limit drops
-  const rawResolved = await mapWithConcurrency(players, 4, async (p, idx) => {
+  const rawResolved = await mapWithConcurrency(orderedPlayers, 4, async (p, idx) => {
     const fileUrl = p.file_url || '';
     const embedUrl = p.embed_url || '';
     let m3u8Url = '';
@@ -1728,6 +1797,9 @@ async function getStreams(slugOrUrl, fallbackTitle = '') {
   const primaryM3u8 = finalServers.length > 0 ? finalServers[0].direct_m3u8 : '';
   const primaryProxyM3u8 = finalServers.length > 0 ? finalServers[0].proxy_m3u8 : '';
   const primaryReferer = finalServers.length > 0 ? finalServers[0].referer : '';
+  const backupServer = details.media_type !== 'tv' && validStreams.length > 1 ? validStreams[1] : null;
+  const backupProxyM3u8 = backupServer ? backupServer.proxy_m3u8 : '';
+  const backupM3u8 = backupServer ? backupServer.direct_m3u8 : '';
   const primaryEmbed = finalServers[0]?.embed_url || resolvedServers[0]?.embed_url || '';
 
   const result = {
@@ -1740,10 +1812,13 @@ async function getStreams(slugOrUrl, fallbackTitle = '') {
     rating: details.rating,
     trailer_url: details.trailer_url,
     poster: details.poster,
+    backdrop: toBackdropUrl(details.poster),
     primary_embed: primaryEmbed,
     primary_m3u8: primaryM3u8,
     primary_proxy_m3u8: primaryProxyM3u8,
     primary_referer: primaryReferer,
+    backup_m3u8: backupM3u8,
+    backup_proxy_m3u8: backupProxyM3u8,
     servers: finalServers,
     download_links: details.download_links || []
   };
@@ -1765,9 +1840,11 @@ module.exports = {
   getDetails,
   getStreams,
   normalizePosterUrl,
+  toBackdropUrl,
   isInvalidPosterUrl,
   cleanMovieTitleForLookup,
-  lookupOfficialPoster
+  lookupOfficialPoster,
+  lookupOfficialArtwork
 };
 
 if (require.main === module) {
