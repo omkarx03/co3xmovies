@@ -1525,6 +1525,7 @@
 
     $('#detail-watch-btn').onclick = () => playFromScraper(merged);
     $('#detail-watchlist-btn').onclick = () => toggleWatchlist(merged);
+    $('#detail-download-btn').onclick = () => initiateMovieDownload(merged);
     syncDetailWatchlistBtn();
 
     // Strict Single-Server Rule:
