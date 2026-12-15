@@ -5,33 +5,26 @@ const http = require('http');
 const url = require('url');
 const scraper = require('../scraper/hdhub4u_scraper');
 
-// High-Performance Persistent Connection Pool with Keep-Alive
-// Constrain per-host sockets to 6 (matching browser HTTP/1.1 limits) with LIFO scheduling
-// so video, audio, and playlist fetches never starve each other while reusing warm TLS connections.
+// Fresh HTTP agents without long-lived broken keep-alive sockets against CDN edge nodes
 const httpsAgent = new https.Agent({
-  keepAlive: true,
-  keepAliveMsecs: 30000,
+  keepAlive: false,
   maxSockets: 24,
-  maxFreeSockets: 12,
-  scheduling: 'lifo',
-  timeout: 9000,
+  timeout: 8000,
   rejectUnauthorized: false
 });
 
 const httpAgent = new http.Agent({
-  keepAlive: true,
-  keepAliveMsecs: 30000,
+  keepAlive: false,
   maxSockets: 24,
-  maxFreeSockets: 12,
-  scheduling: 'lifo',
-  timeout: 9000
+  timeout: 8000
 });
 
 // High-Throughput RAM Caches (bounded LRU)
 const PLAYLIST_CACHE = new Map(); // url -> { text: string, time: number }
+const MAX_PLAYLISTS = 100;
 const SEGMENT_CACHE = new Map();  // url -> { buffer: Buffer, mime: string, time: number }
 const MAX_SEGMENTS = 120;
-const MAX_CACHEABLE_SEGMENT_BYTES = 8 * 1024 * 1024;
+const MAX_CACHEABLE_SEGMENT_BYTES = 6 * 1024 * 1024;
 const IN_FLIGHT_PREFETCH = new Map(); // url -> Promise<{ buffer: Buffer, mime: string } | null>
 const MAX_CONCURRENT_PREFETCH = 1;
 
@@ -55,6 +48,17 @@ function sanitizeUpstreamHeaders(headersObj) {
     }
   }
   return clean;
+}
+
+function cachePlaylist(targetUrl, text) {
+  if (!targetUrl || !text) return;
+  if (PLAYLIST_CACHE.has(targetUrl)) {
+    PLAYLIST_CACHE.delete(targetUrl);
+  } else if (PLAYLIST_CACHE.size >= MAX_PLAYLISTS) {
+    const oldestKey = PLAYLIST_CACHE.keys().next().value;
+    PLAYLIST_CACHE.delete(oldestKey);
+  }
+  PLAYLIST_CACHE.set(targetUrl, { text, time: Date.now() });
 }
 
 function cacheSegment(targetUrl, buffer, mime) {
@@ -130,6 +134,7 @@ function getNextSegmentUrl(targetUrl) {
 function prefetchSegment(nextUrl, headers) {
   if (
     !nextUrl ||
+    typeof fetch !== 'function' ||
     SEGMENT_CACHE.has(nextUrl) ||
     IN_FLIGHT_PREFETCH.has(nextUrl) ||
     IN_FLIGHT_PREFETCH.size >= MAX_CONCURRENT_PREFETCH
@@ -137,64 +142,37 @@ function prefetchSegment(nextUrl, headers) {
     return;
   }
 
-  const p = new Promise((resolve) => {
+  const p = (async () => {
     try {
-      const parsed = new url.URL(nextUrl);
-      const isHttps = parsed.protocol === 'https:';
-      const client = isHttps ? https : http;
-      const agent = isHttps ? httpsAgent : httpAgent;
-
-      const req = client.request({
-        hostname: parsed.hostname,
-        port: parsed.port || (isHttps ? 443 : 80),
-        path: parsed.pathname + parsed.search,
-        method: 'GET',
-        family: 4,
-        headers,
-        agent,
-        rejectUnauthorized: false,
-        timeout: 12000
-      }, (res) => {
-        if (res.statusCode < 200 || res.statusCode >= 300) {
-          res.resume();
-          return resolve(null);
-        }
-        const chunks = [];
-        let totalLen = 0;
-        res.on('data', (chunk) => {
-          totalLen += chunk.length;
-          if (totalLen <= MAX_CACHEABLE_SEGMENT_BYTES) {
-            chunks.push(chunk);
-          }
-        });
-        res.on('end', () => {
-          if (totalLen > MAX_CACHEABLE_SEGMENT_BYTES) {
-            return resolve(null);
-          }
-          const buf = Buffer.concat(chunks);
-          const mime = res.headers['content-type'] || 'video/MP2T';
-          cacheSegment(nextUrl, buf, mime);
-          resolve(buf.length > 1024 ? { buffer: buf, mime } : null);
-        });
-        res.on('error', () => resolve(null));
+      const fetchHeaders = sanitizeUpstreamHeaders(headers);
+      const r = await fetch(nextUrl, {
+        headers: fetchHeaders,
+        redirect: 'follow',
+        signal: AbortSignal.timeout(4500)
       });
-
-      req.on('error', () => resolve(null));
-      req.on('timeout', () => { req.destroy(); resolve(null); });
-      req.end();
+      if (!r.ok) return null;
+      const cl = parseInt(r.headers.get('content-length') || '0', 10) || 0;
+      if (cl > MAX_CACHEABLE_SEGMENT_BYTES) return null;
+      const ab = await r.arrayBuffer();
+      if (!ab || ab.byteLength <= 1024 || ab.byteLength > MAX_CACHEABLE_SEGMENT_BYTES) return null;
+      const buf = Buffer.from(ab);
+      const mime = r.headers.get('content-type') || 'video/MP2T';
+      cacheSegment(nextUrl, buf, mime);
+      return { buffer: buf, mime };
     } catch {
-      resolve(null);
+      return null;
+    } finally {
+      IN_FLIGHT_PREFETCH.delete(nextUrl);
     }
-  }).finally(() => {
-    IN_FLIGHT_PREFETCH.delete(nextUrl);
-  });
+  })();
 
   IN_FLIGHT_PREFETCH.set(nextUrl, p);
 }
 
 function scheduleNextPrefetch() {
-  // Intentionally disabled: background prefetch competes with HLS.js for per-origin sockets
-  // and triggers upstream CDN connection-rate throttling. Keep-alive reuse + HLS.js buffering handles lookahead cleanly.
+  // Disabled server-side lookahead prefetch: video CDNs (e.g. redwooddigitalventures.shop, summitlightcreative.sbs)
+  // enforce strict per-origin limit_conn (~2-3 concurrent requests) and tar-pit extra parallel fetches.
+  // Lookahead prefetch is handled cleanly 1-ahead on the client (SmartLookaheadLoader).
 }
 
 // M3U8 Playlist Rewriter: rewrites all chunk and variant URLs to route through /api/proxy
@@ -486,7 +464,7 @@ router.get('/proxy', async (req, res) => {
     'Accept': '*/*',
     'Accept-Encoding': 'identity',
     'Accept-Language': 'en-US,en;q=0.9',
-    'Connection': 'keep-alive'
+    'Connection': 'close'
   };
   if (ref) {
     upstreamHeaders['Referer'] = ref;
@@ -553,6 +531,7 @@ router.get('/proxy', async (req, res) => {
 
   let clientClosed = false;
   let activeProxyReq = null;
+  let activeFetchCtrl = null;
   let activeHeaderTimer = null;
   let activeStallTimer = null;
 
@@ -565,14 +544,276 @@ router.get('/proxy', async (req, res) => {
     if (!res.writableFinished) {
       clientClosed = true;
       clearActiveTimers();
+      if (activeFetchCtrl) {
+        try { activeFetchCtrl.abort(); } catch { }
+      }
       if (activeProxyReq && !activeProxyReq.destroyed) {
         activeProxyReq.destroy();
       }
     }
   });
 
+  async function tryFetchProxy(currentTarget, timeoutOverrideMs = null) {
+    if (clientClosed || res.headersSent || typeof fetch !== 'function') return { handled: false, tlsError: false };
+    const ctrl = new AbortController();
+    activeFetchCtrl = ctrl;
+    let headerTimedOut = false;
+    let bodyStallTimer = null;
+    const hdrTimeoutMs = timeoutOverrideMs || (isPlaylistUrl ? 7500 : 5800);
+    const hdrTimer = setTimeout(() => {
+      headerTimedOut = true;
+      try { ctrl.abort(); } catch { }
+    }, hdrTimeoutMs);
+
+    try {
+      const fetchHeaders = sanitizeUpstreamHeaders(upstreamHeaders);
+      const upRes = await fetch(currentTarget, {
+        method: 'GET',
+        headers: fetchHeaders,
+        redirect: 'follow',
+        signal: ctrl.signal
+      });
+      clearTimeout(hdrTimer);
+
+      if (clientClosed || res.headersSent) {
+        try { await upRes.body?.cancel(); } catch { }
+        return { handled: true, tlsError: false };
+      }
+
+      if (upRes.status >= 500 || upRes.status === 429) {
+        try { await upRes.body?.cancel(); } catch { }
+        return { handled: false, tlsError: false };
+      }
+
+      const finalUrl = upRes.url || currentTarget;
+      const upstreamHdrs = Object.fromEntries(upRes.headers.entries());
+      const contentLengthNum = parseInt(upstreamHdrs['content-length'] || '0', 10) || 0;
+      const isProgressive = /\.(mp4|mkv|webm|mov)(\?|$)/i.test(finalUrl) ||
+        /action=watch|multidownload/i.test(finalUrl) ||
+        contentLengthNum > 12 * 1024 * 1024;
+      const upstreamCt = (upstreamHdrs['content-type'] || '').toLowerCase();
+      const shouldSniff = upRes.status === 200 && !upstreamCt.startsWith('image/') && (
+        isPlaylistUrl ||
+        isLikelyPlaylistUrl(finalUrl) ||
+        upstreamCt.includes('mpegurl') ||
+        /\/range\//i.test(finalUrl) ||
+        /\.(txt|css|html|js)(\?|$)/i.test(finalUrl)
+      );
+
+      // Avoid buffering massive files via sniff/reader if upstream turned out to be >12MB progressive media
+      if (isProgressive && !shouldSniff) {
+        try { await upRes.body?.cancel(); } catch { }
+        return { handled: false, tlsError: false };
+      }
+
+      const cleanHdrs = sanitizeUpstreamHeaders(upstreamHdrs);
+      if (cleanHdrs['content-encoding']) {
+        delete cleanHdrs['content-encoding'];
+        delete cleanHdrs['content-length'];
+      }
+
+      const reader = upRes.body ? upRes.body.getReader() : null;
+      if (!reader) {
+        if (!res.headersSent) {
+          res.writeHead(upRes.status, {
+            ...cleanHdrs,
+            'Access-Control-Allow-Origin': '*'
+          });
+        }
+        res.end();
+        return { handled: true, tlsError: false };
+      }
+
+      let headChunks = [];
+      let headLen = 0;
+      const armFetchStall = () => {
+        if (bodyStallTimer) clearTimeout(bodyStallTimer);
+        bodyStallTimer = setTimeout(() => {
+          bodyStallTimer = null;
+          try { ctrl.abort(); } catch { }
+          try { reader.cancel().catch(() => {}); } catch { }
+          if (!res.writableEnded) res.destroy();
+        }, 7500);
+      };
+
+      let mode = shouldSniff ? 'sniffing' : 'stream'; // 'sniffing' -> 'playlist' | 'stream'
+      let streamStarted = false;
+      const segChunks = [];
+      let segLen = 0;
+      const shouldCacheBase = !isPlaylistUrl && upRes.status === 200 && !upstreamHeaders['Range'];
+
+      const flushStreamHeaders = (overrideCt = null) => {
+        if (streamStarted || res.headersSent) return;
+        streamStarted = true;
+        const hdrsOut = {
+          ...cleanHdrs,
+          'Accept-Ranges': upstreamHdrs['accept-ranges'] || 'bytes',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers': '*',
+          'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+          'Cache-Control': isPlaylistUrl ? 'no-cache' : 'public, max-age=86400, immutable'
+        };
+        if (overrideCt) hdrsOut['Content-Type'] = overrideCt;
+        res.writeHead(upRes.status, hdrsOut);
+      };
+
+      if (mode === 'stream') {
+        flushStreamHeaders();
+      }
+
+      armFetchStall();
+      while (true) {
+        const { value, done } = await reader.read();
+        if (clientClosed) {
+          try { await reader.cancel(); } catch { }
+          break;
+        }
+        if (done) {
+          if (mode !== 'stream') {
+            const fullBuf = Buffer.concat(headChunks);
+            const fullText = fullBuf.toString('utf8');
+            if (fullText.trimStart().startsWith('#EXTM3U')) {
+              const rewritten = rewriteM3u8(fullText, finalUrl, ref);
+              cachePlaylist(target, rewritten);
+              res.writeHead(200, {
+                'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+                'Content-Length': Buffer.byteLength(rewritten),
+                'Accept-Ranges': 'bytes',
+                'Access-Control-Allow-Origin': '*',
+                'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+                'Access-Control-Allow-Headers': '*',
+                'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges',
+                'Cache-Control': 'public, max-age=300'
+              });
+              res.end(rewritten);
+              if (bodyStallTimer) { clearTimeout(bodyStallTimer); bodyStallTimer = null; }
+              return { handled: true, tlsError: false };
+            }
+            let ct = upstreamHdrs['content-type'] || 'application/octet-stream';
+            if (fullText.trimStart().startsWith('WEBVTT')) ct = 'text/vtt; charset=utf-8';
+            else if (fullBuf.length > 0 && fullBuf[0] === 0x47) ct = 'video/MP2T';
+            delete cleanHdrs['content-length'];
+            res.writeHead(upRes.status, {
+              ...cleanHdrs,
+              'Content-Type': ct,
+              'Content-Length': fullBuf.length,
+              'Accept-Ranges': upstreamHdrs['accept-ranges'] || 'bytes',
+              'Access-Control-Allow-Origin': '*',
+              'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+              'Access-Control-Allow-Headers': '*',
+              'Access-Control-Expose-Headers': 'Content-Range, Content-Length, Accept-Ranges'
+            });
+            res.end(fullBuf);
+            if (bodyStallTimer) { clearTimeout(bodyStallTimer); bodyStallTimer = null; }
+            return { handled: true, tlsError: false };
+          }
+          break;
+        }
+
+        armFetchStall();
+        const bufChunk = Buffer.from(value);
+
+        if (mode === 'playlist') {
+          headChunks.push(bufChunk);
+          headLen += bufChunk.length;
+          // Guard: if a playlist unexpectedly grows beyond 2MB, flush as binary stream cleanly
+          if (headLen > 2 * 1024 * 1024) {
+            mode = 'stream';
+            flushStreamHeaders();
+            for (const c of headChunks) {
+              if (!res.writableEnded) res.write(c);
+            }
+            headChunks = [];
+          }
+          continue;
+        }
+
+        if (mode === 'sniffing') {
+          headChunks.push(bufChunk);
+          headLen += bufChunk.length;
+          if (headLen < 12) continue;
+
+          const headMerged = Buffer.concat(headChunks);
+          const headStr = headMerged.slice(0, 32).toString('utf8').trimStart();
+          if (headStr.startsWith('#EXTM3U')) {
+            mode = 'playlist';
+            headChunks = [headMerged];
+            continue;
+          }
+
+          mode = 'stream';
+          let overrideCt = null;
+          if (headStr.startsWith('WEBVTT')) overrideCt = 'text/vtt; charset=utf-8';
+          else if (headMerged[0] === 0x47) overrideCt = 'video/MP2T';
+          flushStreamHeaders(overrideCt);
+          if (shouldCacheBase) {
+            segLen += headMerged.length;
+            if (segLen <= MAX_CACHEABLE_SEGMENT_BYTES) segChunks.push(headMerged);
+          }
+          if (!res.writableEnded) {
+            const ok = res.write(headMerged);
+            if (!ok) await new Promise((r) => res.once('drain', r));
+          }
+          headChunks = [];
+          continue;
+        }
+
+        // Streaming binary chunk
+        if (shouldCacheBase) {
+          segLen += bufChunk.length;
+          if (segLen <= MAX_CACHEABLE_SEGMENT_BYTES) segChunks.push(bufChunk);
+        }
+        if (!res.writableEnded) {
+          const ok = res.write(bufChunk);
+          if (!ok) {
+            await new Promise((r) => res.once('drain', r));
+          }
+        }
+      }
+
+      if (bodyStallTimer) { clearTimeout(bodyStallTimer); bodyStallTimer = null; }
+      if (!res.writableEnded) res.end();
+      if (!clientClosed && shouldCacheBase && segLen > 1024 && segLen <= MAX_CACHEABLE_SEGMENT_BYTES) {
+        cacheSegment(target, Buffer.concat(segChunks), upstreamHdrs['content-type'] || 'video/MP2T');
+      }
+      if (!clientClosed && !isPlaylistUrl && upRes.status === 200) {
+        scheduleNextPrefetch(target, upstreamHeaders);
+      }
+      return { handled: true, tlsError: false };
+    } catch (err) {
+      clearTimeout(hdrTimer);
+      if (bodyStallTimer) { clearTimeout(bodyStallTimer); bodyStallTimer = null; }
+      if (res.headersSent) {
+        if (!res.writableEnded) res.destroy();
+        return { handled: true, tlsError: false };
+      }
+      const msg = `${err?.message || ''} ${err?.cause?.code || ''}`;
+      const tlsError = /CERT|SSL|TLS|UNABLE_TO_VERIFY|SELF_SIGNED/i.test(msg);
+      return { handled: false, tlsError };
+    } finally {
+      if (activeFetchCtrl === ctrl) activeFetchCtrl = null;
+    }
+  }
+
   function attemptProxy(useIpv4Only, retryCount, currentTarget = target, redirectCount = 0) {
     if (clientClosed || res.headersSent) return;
+
+    const looksProgressive = /\.(mp4|mkv|webm|mov)(\?|$)/i.test(currentTarget) ||
+      /action=watch|multidownload/i.test(currentTarget);
+
+    if (retryCount === 0 && redirectCount === 0 && !looksProgressive && typeof fetch === 'function') {
+      tryFetchProxy(currentTarget).then(async (r0) => {
+        if (r0.handled || clientClosed || res.headersSent) return;
+        // If failure was non-TLS (e.g. cold TTFB spike or transient 5xx), retry once with fetch() before node https fallback
+        if (!r0.tlsError) {
+          const r1 = await tryFetchProxy(currentTarget, 6500);
+          if (r1.handled || clientClosed || res.headersSent) return;
+        }
+        attemptProxy(useIpv4Only, 1, currentTarget, redirectCount);
+      });
+      return;
+    }
 
     const reqParsed = (() => {
       try { return new url.URL(currentTarget); } catch { return null; }
@@ -718,7 +959,7 @@ router.get('/proxy', async (req, res) => {
           const fullText = fullBuf.toString('utf8');
           if (fullText.trimStart().startsWith('#EXTM3U')) {
             const rewritten = rewriteM3u8(fullText, currentTarget, ref);
-            PLAYLIST_CACHE.set(target, { text: rewritten, time: Date.now() });
+            cachePlaylist(target, rewritten);
             if (!res.headersSent) {
               res.writeHead(200, {
                 'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
@@ -803,7 +1044,7 @@ router.get('/proxy', async (req, res) => {
 
     activeProxyReq = proxyReq;
 
-    // Fast TTFB deadline before headers arrive (prevents hanging 15-30s on stalled connections)
+    // Fast TTFB deadline before headers arrive (total failover time stays bounded <= 8.5s)
     activeHeaderTimer = setTimeout(() => {
       activeHeaderTimer = null;
       if (settled || clientClosed || res.headersSent) return;
@@ -813,7 +1054,7 @@ router.get('/proxy', async (req, res) => {
         return attemptProxy(useIpv4Only, retryCount + 1, currentTarget, redirectCount);
       }
       if (!res.headersSent) res.status(504).json({ error: 'Stream gateway header timeout' });
-    }, 6500);
+    }, looksProgressive ? 7500 : 4200);
 
     proxyReq.on('error', (err) => {
       clearActiveTimers();

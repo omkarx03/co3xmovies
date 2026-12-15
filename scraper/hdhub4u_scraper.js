@@ -99,18 +99,33 @@ function decodeHtmlEntities(str) {
 
 function singleHttpRequest(targetUrl, options = {}, redirectCount = 0) {
   return new Promise((resolve) => {
+    let settled = false;
+    let hardTimer = null;
+    let req = null;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+      resolve(val);
+    };
+
     try {
       const parsed = new url.URL(targetUrl);
       const isHttps = parsed.protocol === 'https:';
       const client = isHttps ? https : http;
-      const agent = isHttps ? httpsAgent : httpAgent;
+      const agent = options.fresh ? false : (isHttps ? httpsAgent : httpAgent);
       const isJson = options.isJson || false;
-      const headers = Object.assign({}, isJson ? API_HEADERS : DEFAULT_HEADERS, options.headers || {});
+      const reqTimeout = options.timeout || 10000;
 
       const bodyData = options.body
         ? (typeof options.body === 'string' ? options.body : JSON.stringify(options.body))
         : null;
-      const reqHeaders = Object.assign({}, isJson ? API_HEADERS : DEFAULT_HEADERS, options.headers || {});
+      const reqHeaders = Object.assign(
+        {},
+        isJson ? API_HEADERS : DEFAULT_HEADERS,
+        options.fresh ? { Connection: 'close' } : {},
+        options.headers || {}
+      );
       if (bodyData) {
         if (!reqHeaders['Content-Type']) reqHeaders['Content-Type'] = 'application/json';
         reqHeaders['Content-Length'] = Buffer.byteLength(bodyData);
@@ -124,49 +139,60 @@ function singleHttpRequest(targetUrl, options = {}, redirectCount = 0) {
         headers: reqHeaders,
         agent,
         rejectUnauthorized: false,
-        timeout: options.timeout || 12000
+        timeout: reqTimeout
       };
       const reqFamily = options.family !== undefined ? options.family : 4;
       if (reqFamily) reqOpts.family = reqFamily;
 
-      const req = client.request(reqOpts, (res) => {
+      // Hard wall-clock deadline so trickling/hanging sockets never exceed reqTimeout
+      hardTimer = setTimeout(() => {
+        if (req) {
+          try { req.destroy(); } catch { }
+        }
+        finish(null);
+      }, reqTimeout + 300);
+
+      req = client.request(reqOpts, (res) => {
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location && redirectCount < 5) {
           res.resume();
           const nextUrl = new url.URL(res.headers.location, targetUrl).href;
+          if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+          settled = true;
           return resolve(singleHttpRequest(nextUrl, options, redirectCount + 1));
         }
 
         const chunks = [];
         res.on('data', chunk => chunks.push(chunk));
+        res.on('error', () => finish(null));
         res.on('end', () => {
           const data = Buffer.concat(chunks).toString('utf8');
           if (res.statusCode >= 400 && !options.returnHeaders) {
-            return resolve(null);
+            return finish(null);
           }
           if (options.returnHeaders) {
-            return resolve({ status: res.statusCode, headers: res.headers, body: data, finalUrl: targetUrl });
+            return finish({ status: res.statusCode, headers: res.headers, body: data, finalUrl: targetUrl });
           }
           if (isJson) {
             try {
-              resolve(JSON.parse(data));
+              finish(JSON.parse(data));
             } catch {
-              resolve(null);
+              finish(null);
             }
           } else {
-            resolve(data);
+            finish(data);
           }
         });
       });
 
-      req.on('error', () => resolve(null));
+      req.on('error', () => finish(null));
       req.on('timeout', () => {
-        req.destroy();
-        resolve(null);
+        try { req.destroy(); } catch { }
+        finish(null);
       });
       if (bodyData) req.write(bodyData);
       req.end();
     } catch {
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -193,28 +219,46 @@ async function fetchPingData() {
   const cached = cacheGet('ping_data');
   if (cached) return cached;
 
-  for (const node of API_PING_NODES) {
-    const data = await httpRequest(`${node}/ping`, { isJson: true, timeout: 6000, retries: 1 });
-    if (data && data.info) {
-      if (data.info.c) {
-        try {
-          const decoded = Buffer.from(data.info.c, 'base64').toString('utf8').trim().replace(/\/+$/, '');
-          if (decoded.startsWith('http')) {
-            _DOMAIN_CACHE.active_domain = decoded;
-          }
-        } catch { }
+  // Race all ping nodes concurrently so any slow/unreachable node never adds sequential 6-12s delays
+  const data = await new Promise((resolve) => {
+    let pending = API_PING_NODES.length;
+    let settled = false;
+    API_PING_NODES.forEach(async (node) => {
+      try {
+        const res = await httpRequest(`${node}/ping`, { isJson: true, timeout: 3200, retries: 0 });
+        if (!settled && res && res.info) {
+          settled = true;
+          resolve(res);
+          return;
+        }
+      } catch { }
+      pending -= 1;
+      if (!settled && pending <= 0) {
+        settled = true;
+        resolve(null);
       }
-      if (data.info.x) {
-        try {
-          _DOMAIN_CACHE.telegram = Buffer.from(data.info.x, 'base64').toString('utf8').trim();
-        } catch { }
-      }
-      _DOMAIN_CACHE.timestamp = data.info.t || Math.floor(Date.now() / 1000);
-      _DOMAIN_CACHE.expires_at = Date.now() + 900000;
+    });
+  });
 
-      cacheSet('ping_data', data);
-      return data;
+  if (data && data.info) {
+    if (data.info.c) {
+      try {
+        const decoded = Buffer.from(data.info.c, 'base64').toString('utf8').trim().replace(/\/+$/, '');
+        if (decoded.startsWith('http')) {
+          _DOMAIN_CACHE.active_domain = decoded;
+        }
+      } catch { }
     }
+    if (data.info.x) {
+      try {
+        _DOMAIN_CACHE.telegram = Buffer.from(data.info.x, 'base64').toString('utf8').trim();
+      } catch { }
+    }
+    _DOMAIN_CACHE.timestamp = data.info.t || Math.floor(Date.now() / 1000);
+    _DOMAIN_CACHE.expires_at = Date.now() + 900000;
+
+    cacheSet('ping_data', data);
+    return data;
   }
 
   return {
@@ -902,7 +946,7 @@ function normalizeDetailTarget(slugOrUrl, activeDom) {
   }
 }
 
-async function getDetails(slugOrUrl, fallbackTitle = '') {
+async function getDetails(slugOrUrl, fallbackTitle = '', options = {}) {
   if (!slugOrUrl && !fallbackTitle) return null;
 
   const activeDom = await getActiveDomain();
@@ -915,7 +959,7 @@ async function getDetails(slugOrUrl, fallbackTitle = '') {
       if (matches && matches.length > 0) {
         const directMatch = matches.find(m => m.slug && !m.slug.startsWith('search:')) || matches[0];
         if (directMatch && directMatch.slug && !directMatch.slug.startsWith('search:')) {
-          return getDetails(directMatch.slug, fallbackTitle);
+          return getDetails(directMatch.slug, fallbackTitle, options);
         }
       }
     }
@@ -927,7 +971,10 @@ async function getDetails(slugOrUrl, fallbackTitle = '') {
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
-  const html = await httpRequest(itemUrl, { timeout: 12000 });
+  const html = await httpRequest(itemUrl, {
+    timeout: options.fast ? 9500 : 12000,
+    retries: 1
+  });
   if (!html) {
     const slugQuery = fallbackTitle || slugOrUrl.replace(/^https?:\/\/[^\/]+\//, '').replace(/-/g, ' ').replace(/^\/|\/$/g, '');
     if (slugQuery) {
@@ -935,7 +982,7 @@ async function getDetails(slugOrUrl, fallbackTitle = '') {
       if (searchRes && searchRes.length > 0) {
         const topUrl = searchRes[0].detail_url || searchRes[0].slug;
         if (topUrl && !topUrl.startsWith('search:') && topUrl !== itemUrl) {
-          return getDetails(topUrl);
+          return getDetails(topUrl, fallbackTitle, options);
         }
       }
     }
@@ -1010,7 +1057,7 @@ async function getDetails(slugOrUrl, fallbackTitle = '') {
   }
 
   const isSeriesGuess = /season|series|episode/i.test(fullTitle);
-  if (!poster) {
+  if (!poster && !options.skipPosterLookup) {
     poster = await lookupOfficialPoster({
       title: titleClean || fallbackTitle,
       year,
@@ -1150,7 +1197,9 @@ async function getDetails(slugOrUrl, fallbackTitle = '') {
     total_players: streamPlayers.length
   };
 
-  cacheSet(cacheKey, details);
+  if (poster || !options.skipPosterLookup) {
+    cacheSet(cacheKey, details);
+  }
   return details;
 }
 
@@ -1219,7 +1268,7 @@ function buildTurboEmbedCipherParams(hostname) {
   };
 }
 
-async function resolveTurboEmbedUrl(embedUrl) {
+async function resolveTurboEmbedUrl(embedUrl, { fast = false } = {}) {
   try {
     const parsed = new url.URL(embedUrl);
     const slug = parsed.pathname.split('/').filter(Boolean).pop();
@@ -1232,7 +1281,8 @@ async function resolveTurboEmbedUrl(embedUrl) {
     const trackingUrl = `${parsed.origin}/api/stream/tracking?c=${encryptedSlug}`;
     const resp = await httpRequest(trackingUrl, {
       returnHeaders: true,
-      timeout: 10000,
+      timeout: fast ? 5200 : 8500,
+      retries: 0,
       headers: {
         'User-Agent': DEFAULT_HEADERS['User-Agent'],
         'Accept': 'application/json, text/plain, */*',
@@ -1263,10 +1313,10 @@ async function resolveTurboEmbedUrl(embedUrl) {
   }
 }
 
-async function extractHubstreamM3u8(targetUrl) {
+async function extractHubstreamM3u8(targetUrl, { fast = false } = {}) {
   // If direct turboembed/turbovio URL
   if (/turboembed|turbovio/i.test(targetUrl)) {
-    return resolveTurboEmbedUrl(targetUrl);
+    return resolveTurboEmbedUrl(targetUrl, { fast });
   }
 
   let videoId = '';
@@ -1285,7 +1335,8 @@ async function extractHubstreamM3u8(targetUrl) {
   // 1. Current HubStream API: /api/public/resolve?file1=<id> -> turboembed/turbovio
   const resolveJson = await httpRequest(`https://hubstream.art/api/public/resolve?file1=${encodeURIComponent(videoId)}`, {
     isJson: true,
-    timeout: 8000,
+    timeout: fast ? 4800 : 7000,
+    retries: 0,
     headers: {
       'User-Agent': DEFAULT_HEADERS['User-Agent'],
       'Accept': 'application/json',
@@ -1295,7 +1346,7 @@ async function extractHubstreamM3u8(targetUrl) {
   });
 
   if (resolveJson && resolveJson.ok && (resolveJson.url || resolveJson.link2)) {
-    const turboResult = await resolveTurboEmbedUrl(resolveJson.url || resolveJson.link2);
+    const turboResult = await resolveTurboEmbedUrl(resolveJson.url || resolveJson.link2, { fast });
     if (turboResult && turboResult.m3u8) {
       return turboResult;
     }
@@ -1303,7 +1354,7 @@ async function extractHubstreamM3u8(targetUrl) {
 
   // 2. Legacy HubStream fallback API: /api/v1/video?id=<id>
   const hexData = await httpRequest(`https://hubstream.art/api/v1/video?id=${encodeURIComponent(videoId)}`, {
-    timeout: 6000,
+    timeout: fast ? 4000 : 6000,
     retries: 0,
     headers: {
       'User-Agent': DEFAULT_HEADERS['User-Agent'],
@@ -1366,7 +1417,7 @@ function extractPlay4uFromHtml(html, targetUrl) {
   return null;
 }
 
-async function extractPlay4uM3u8(targetUrl, activeDom) {
+async function extractPlay4uM3u8(targetUrl, activeDom, { fast = false } = {}) {
   try {
     const resp = await httpRequest(targetUrl, {
       returnHeaders: true,
@@ -1374,8 +1425,8 @@ async function extractPlay4uM3u8(targetUrl, activeDom) {
         'User-Agent': DEFAULT_HEADERS['User-Agent'],
         'Referer': `${activeDom || FALLBACK_SITE_DOMAIN}/`
       },
-      timeout: 12000,
-      retries: 1
+      timeout: fast ? 5800 : 9000,
+      retries: 0
     });
     if (!resp || !resp.body) return null;
     return extractPlay4uFromHtml(resp.body, resp.finalUrl || targetUrl);
@@ -1383,7 +1434,7 @@ async function extractPlay4uM3u8(targetUrl, activeDom) {
   return null;
 }
 
-async function extractVidaraaM3u8(embedUrl) {
+async function extractVidaraaM3u8(embedUrl, { fast = false } = {}) {
   try {
     const parsed = new url.URL(embedUrl);
     const filecode = parsed.pathname.split('/').filter(Boolean).pop();
@@ -1394,8 +1445,8 @@ async function extractVidaraaM3u8(embedUrl) {
         method: 'POST',
         isJson: true,
         body: { filecode, device: 'web', codecs: ['h264'] },
-        timeout: 10000,
-        retries: 1,
+        timeout: fast ? 5200 : 8500,
+        retries: 0,
         headers: {
           'User-Agent': DEFAULT_HEADERS['User-Agent'],
           'Accept': 'application/json',
@@ -1417,7 +1468,7 @@ async function extractVidaraaM3u8(embedUrl) {
     if (primaryResult) return primaryResult;
 
     // Fallback to MIRROR_ORIGIN declared in embed HTML (e.g., oafsuwb.com)
-    const html = await httpRequest(embedUrl, { timeout: 8000, retries: 0 });
+    const html = await httpRequest(embedUrl, { timeout: fast ? 4500 : 7000, retries: 0 });
     const mirrorMatch = (html || '').match(/MIRROR_ORIGIN\s*=\s*['"](https?:\/\/[^'"]+)['"]/i);
     if (mirrorMatch && mirrorMatch[1] !== parsed.origin) {
       return await queryPost(mirrorMatch[1]);
@@ -1443,9 +1494,9 @@ function decodeGadgetWebToken(token) {
   return '';
 }
 
-async function resolveGadgetWebUrl(wrappedUrl) {
+async function resolveGadgetWebUrl(wrappedUrl, { fast = false } = {}) {
   try {
-    const html = await httpRequest(wrappedUrl, { timeout: 10000, retries: 1 });
+    const html = await httpRequest(wrappedUrl, { timeout: fast ? 5200 : 8500, retries: 0 });
     if (!html) return '';
     const m = html.match(/s\(['"]o['"]\s*,\s*['"]([^'"]+)['"]/);
     if (m && m[1]) {
@@ -1455,28 +1506,32 @@ async function resolveGadgetWebUrl(wrappedUrl) {
   return '';
 }
 
-async function extractMulticloudLinks(watchUrl) {
+async function extractMulticloudLinks(watchUrl, { fast = false } = {}) {
   try {
-    const html = await httpRequest(watchUrl, { timeout: 10000, retries: 1 });
+    const html = await httpRequest(watchUrl, { timeout: fast ? 5200 : 8500, retries: 0 });
     if (!html) return null;
     const m1 = html.match(/(?:const|var|let)\s+streamSrc1\s*=\s*["']([^"']+)["']/);
     const m2 = html.match(/(?:const|var|let)\s+streamSrc2\s*=\s*["']([^"']+)["']/);
     const candidates = [m1 && m1[1], m2 && m2[1]].filter(Boolean);
-    for (const candidate of candidates) {
+    if (!candidates.length) return null;
+    const checks = await Promise.all(candidates.map(async (candidate) => {
       const probe = await httpRequest(candidate, {
         returnHeaders: true,
-        timeout: 4500,
+        timeout: fast ? 3200 : 4500,
         retries: 0,
+        fresh: true,
         headers: {
           'User-Agent': DEFAULT_HEADERS['User-Agent'],
           'Referer': watchUrl,
           'Range': 'bytes=0-1023'
         }
       });
-      if (probe && probe.status >= 200 && probe.status < 300) {
-        return { m3u8: candidate, referer: `${new url.URL(watchUrl).origin}/`, streamType: 'mp4' };
-      }
-    }
+      return (probe && probe.status >= 200 && probe.status < 300)
+        ? { m3u8: candidate, referer: `${new url.URL(watchUrl).origin}/`, streamType: 'mp4' }
+        : null;
+    }));
+    const hit = checks.find(Boolean);
+    if (hit) return hit;
   } catch { }
   return null;
 }
@@ -1512,7 +1567,7 @@ function extractHdstream4uFromHtml(scanTarget, origin) {
   return null;
 }
 
-async function extractHdstream4uM3u8(embedUrl, fileUrl) {
+async function extractHdstream4uM3u8(embedUrl, fileUrl, { fast = false } = {}) {
   const targetUrl = embedUrl.includes('/embed/') ? embedUrl : fileUrl.replace('/file/', '/embed/');
   const embedOrigin = new url.URL(targetUrl).origin;
 
@@ -1522,8 +1577,8 @@ async function extractHdstream4uM3u8(embedUrl, fileUrl) {
       'User-Agent': DEFAULT_HEADERS['User-Agent'],
       'Referer': fileUrl || `${embedOrigin}/`
     },
-    timeout: 12000,
-    retries: 1
+    timeout: fast ? 5200 : 9000,
+    retries: 0
   });
 
   if (!resp || !resp.body) return null;
@@ -1532,10 +1587,10 @@ async function extractHdstream4uM3u8(embedUrl, fileUrl) {
 
   // Handle 302 redirects from hdstream4u to TurboEmbed / HubStream / Play4u / Vidaraa
   if (/turboembed|turbovio|hubstream/i.test(finalUrl)) {
-    return await extractHubstreamM3u8(finalUrl);
+    return await extractHubstreamM3u8(finalUrl, { fast });
   }
   if (/vidaraa|oafsuwb/i.test(finalUrl)) {
-    return await extractVidaraaM3u8(finalUrl);
+    return await extractVidaraaM3u8(finalUrl, { fast });
   }
   if (/play4u|playdrive/i.test(finalUrl) || resp.body.includes('__PA_PLAY__')) {
     return extractPlay4uFromHtml(resp.body, finalUrl);
@@ -1560,41 +1615,41 @@ async function mapWithConcurrency(items, limit, fn) {
   return results;
 }
 
-async function resolvePlayerStream(embedUrl, fileUrl, activeDom) {
+async function resolvePlayerStream(embedUrl, fileUrl, activeDom, { fast = false } = {}) {
   let target = embedUrl || fileUrl;
   if (!target) return null;
 
   // Unwrap GadgetWeb / GreenMotors ?id= wrappers (e.g., "WATCH Online" links)
   if (/greenmotors|gadgetsweb|techyboy/i.test(target) || /[?&]id=[A-Za-z0-9+/=]{24,}/i.test(target)) {
-    const unwrapped = await resolveGadgetWebUrl(target);
+    const unwrapped = await resolveGadgetWebUrl(target, { fast });
     if (unwrapped) target = unwrapped;
   }
 
   if (/play4u|playdrive/i.test(target)) {
-    return await extractPlay4uM3u8(target, activeDom);
+    return await extractPlay4uM3u8(target, activeDom, { fast });
   }
   if (/vidaraa|oafsuwb/i.test(target)) {
-    return await extractVidaraaM3u8(target);
+    return await extractVidaraaM3u8(target, { fast });
   }
   if (/multicloudlinks/i.test(target)) {
-    return await extractMulticloudLinks(target);
+    return await extractMulticloudLinks(target, { fast });
   }
   if (/hubstream|turboembed|turbovio/i.test(target) || target.includes('#')) {
-    return await extractHubstreamM3u8(target);
+    return await extractHubstreamM3u8(target, { fast });
   }
   if (/hdstream4u/i.test(target)) {
-    return await extractHdstream4uM3u8(target, fileUrl);
+    return await extractHdstream4uM3u8(target, fileUrl, { fast });
   }
 
   // Generic HTML fallback for aliased/mirrored player domains
   try {
-    const resp = await httpRequest(target, { returnHeaders: true, timeout: 10000, retries: 1 });
+    const resp = await httpRequest(target, { returnHeaders: true, timeout: fast ? 5200 : 8500, retries: 0 });
     if (!resp || !resp.body) return null;
     const finalUrl = resp.finalUrl || target;
     const origin = new url.URL(finalUrl).origin;
-    if (/vidaraa|oafsuwb/i.test(finalUrl)) return await extractVidaraaM3u8(finalUrl);
-    if (/turboembed|turbovio|hubstream/i.test(finalUrl)) return await extractHubstreamM3u8(finalUrl);
-    if (/multicloudlinks/i.test(finalUrl)) return await extractMulticloudLinks(finalUrl);
+    if (/vidaraa|oafsuwb/i.test(finalUrl)) return await extractVidaraaM3u8(finalUrl, { fast });
+    if (/turboembed|turbovio|hubstream/i.test(finalUrl)) return await extractHubstreamM3u8(finalUrl, { fast });
+    if (/multicloudlinks/i.test(finalUrl)) return await extractMulticloudLinks(finalUrl, { fast });
     if (resp.body.includes('__PA_PLAY__')) return extractPlay4uFromHtml(resp.body, finalUrl);
     const hs4u = extractHdstream4uFromHtml(resp.body, origin);
     if (hs4u) return hs4u;
@@ -1602,12 +1657,126 @@ async function resolvePlayerStream(embedUrl, fileUrl, activeDom) {
   return null;
 }
 
+function classifyCdnTier(streamUrl, name = '') {
+  const lowerUrl = String(streamUrl || '').toLowerCase();
+  if (!/acek-cdn\.com|dramiyos-cdn\.com/i.test(lowerUrl) && !name.includes('HDStream4u')) {
+    return 3; // Prefer HubStream / TurboEmbed / Play4u / Vidaraa CDNs
+  }
+  if (/dramiyos-cdn\.com/i.test(lowerUrl) || /\/hls3\//i.test(lowerUrl)) {
+    return 2; // Alternate CDN / HLS3 mirror
+  }
+  if (/m5qqjwpatpzb\.acek-cdn\.com/i.test(lowerUrl)) {
+    return 0; // Known throttled edge node — fallback only
+  }
+  if (/acek-cdn\.com/i.test(lowerUrl)) {
+    return 1;
+  }
+  return 2;
+}
+
+async function verifyHlsCandidate(streamUrl, referer = '', streamType = 'hls', name = '') {
+  const tier = classifyCdnTier(streamUrl, name);
+  const isS8Edge = /^https?:\/\/s8\./i.test(streamUrl || '');
+  if (!streamUrl) return { healthy: false, variantHealthy: false, segHealthy: false, adaptive: false, isS8Edge, tier: -1, latency: 99999 };
+  if (streamType === 'mp4') return { healthy: true, variantHealthy: true, segHealthy: true, adaptive: true, isS8Edge: false, tier: 2, latency: 100 };
+
+  const headers = Object.assign(
+    { 'User-Agent': DEFAULT_HEADERS['User-Agent'], 'Accept': '*/*' },
+    referer ? { 'Referer': referer } : {}
+  );
+  const t0 = Date.now();
+  try {
+    let masterText = '';
+    if (typeof fetch === 'function') {
+      const r = await fetch(streamUrl, { headers, signal: AbortSignal.timeout(3600) });
+      if (!r.ok) return { healthy: false, variantHealthy: false, segHealthy: false, adaptive: false, isS8Edge, tier, latency: Date.now() - t0 };
+      masterText = await r.text();
+    } else {
+      masterText = await httpRequest(streamUrl, { timeout: 3600, retries: 0, fresh: true, headers }) || '';
+    }
+    if (!masterText.includes('#EXTM3U')) {
+      return { healthy: false, variantHealthy: false, segHealthy: false, adaptive: false, isS8Edge, tier, latency: Date.now() - t0 };
+    }
+
+    // Parse variants sorted lowest-bandwidth first so startup variant responds fast & edge warms up
+    const lines = masterText.split(/\r?\n/);
+    const variants = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].startsWith('#EXT-X-STREAM-INF')) {
+        const nextLine = (lines[i + 1] || '').trim();
+        if (nextLine && !nextLine.startsWith('#')) {
+          const bwMatch = lines[i].match(/BANDWIDTH=(\d+)/i);
+          variants.push({
+            bw: bwMatch ? parseInt(bwMatch[1], 10) : 9999999,
+            url: new url.URL(nextLine, streamUrl).href
+          });
+        }
+      }
+    }
+
+    const adaptive = variants.length >= 2;
+    let variantHealthy = false;
+    let firstSegUrl = '';
+    if (variants.length > 0) {
+      variants.sort((a, b) => a.bw - b.bw);
+      try {
+        let vText = '';
+        if (typeof fetch === 'function') {
+          const vr = await fetch(variants[0].url, { headers, signal: AbortSignal.timeout(3200) });
+          if (vr.ok) vText = await vr.text();
+        } else {
+          vText = await httpRequest(variants[0].url, { timeout: 3200, retries: 0, fresh: true, headers }) || '';
+        }
+        if (vText.includes('#EXTM3U')) {
+          variantHealthy = true;
+          const segRel = vText.split(/\r?\n/).find(l => l.trim() && !l.startsWith('#'));
+          if (segRel) firstSegUrl = new url.URL(segRel.trim(), variants[0].url).href;
+        }
+      } catch {
+        variantHealthy = false;
+      }
+    } else {
+      const segRel = lines.find(l => l.trim() && !l.startsWith('#'));
+      if (segRel) {
+        variantHealthy = true;
+        firstSegUrl = new url.URL(segRel.trim(), streamUrl).href;
+      }
+    }
+
+    // Verify first media segment actually delivers bytes so broken/stalled edge CDNs never rank #1
+    let segHealthy = false;
+    if (variantHealthy && firstSegUrl && typeof fetch === 'function') {
+      const segCtrl = new AbortController();
+      const segTimer = setTimeout(() => { try { segCtrl.abort(); } catch { } }, 3200);
+      try {
+        const sr = await fetch(firstSegUrl, { headers, signal: segCtrl.signal });
+        if (sr.ok && sr.body) {
+          const reader = sr.body.getReader();
+          const { value } = await reader.read();
+          if (value && value.byteLength > 0) {
+            segHealthy = true;
+          }
+          try { await reader.cancel(); } catch { }
+        }
+      } catch {
+        segHealthy = false;
+      } finally {
+        clearTimeout(segTimer);
+      }
+    }
+
+    return { healthy: true, variantHealthy, segHealthy, adaptive, isS8Edge, tier, latency: Date.now() - t0 };
+  } catch {
+    return { healthy: false, variantHealthy: false, segHealthy: false, adaptive: false, isS8Edge, tier, latency: Date.now() - t0 };
+  }
+}
+
 async function getStreams(slugOrUrl, fallbackTitle = '') {
   const cacheKey = `streams_${slugOrUrl || fallbackTitle}`;
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
 
-  const details = await getDetails(slugOrUrl, fallbackTitle);
+  const details = await getDetails(slugOrUrl, fallbackTitle, { fast: true, skipPosterLookup: true });
   if (!details) {
     return null;
   }
@@ -1631,8 +1800,9 @@ async function getStreams(slugOrUrl, fallbackTitle = '') {
         return rank(b) - rank(a);
       });
 
-  // Resolve streams in controlled concurrent batches of 4 for maximum speed & zero rate-limit drops
-  const rawResolved = await mapWithConcurrency(orderedPlayers, 4, async (p, idx) => {
+  const isTvSeries = details.media_type === 'tv';
+
+  const buildPlayerEntries = (p, idx, info) => {
     const fileUrl = p.file_url || '';
     const embedUrl = p.embed_url || '';
     let m3u8Url = '';
@@ -1641,23 +1811,20 @@ async function getStreams(slugOrUrl, fallbackTitle = '') {
     let streamType = 'hls';
     let resolvedTitle = p.label || (players.length > 1 ? `Episode ${idx + 1}` : 'Primary Player');
 
-    try {
-      const info = await resolvePlayerStream(embedUrl, fileUrl, activeDom);
-      if (info && info.m3u8) {
-        m3u8Url = info.m3u8;
-        backupM3u8 = info.backupM3u8 || '';
-        referer = info.referer || '';
-        streamType = info.streamType || 'hls';
-        if (info.title) {
-          const epMatch = info.title.match(/\b(S\d+E\d+|EP-?\d+)\b/i);
-          if (epMatch) resolvedTitle = epMatch[1].toUpperCase();
-          else resolvedTitle = info.title;
-        }
+    if (info && info.m3u8) {
+      m3u8Url = info.m3u8;
+      backupM3u8 = info.backupM3u8 || '';
+      referer = info.referer || '';
+      streamType = info.streamType || 'hls';
+      if (info.title) {
+        const epMatch = info.title.match(/\b(S\d+E\d+|EP-?\d+)\b/i);
+        if (epMatch) resolvedTitle = epMatch[1].toUpperCase();
+        else resolvedTitle = info.title;
       }
-    } catch { }
+    }
 
     let serverName = p.name || 'Stream Player';
-    if (players.length > 1 && details.media_type === 'tv') {
+    if (players.length > 1 && isTvSeries) {
       serverName = `Episode ${idx + 1} (${resolvedTitle})`;
     } else if (players.length > 1) {
       serverName = p.label || `Server ${idx + 1}`;
@@ -1669,7 +1836,7 @@ async function getStreams(slugOrUrl, fallbackTitle = '') {
 
     const entries = [{
       name: serverName,
-      episode: details.media_type === 'tv' ? idx + 1 : null,
+      episode: isTvSeries ? idx + 1 : null,
       embed_url: embedUrl,
       direct_m3u8: m3u8Url,
       proxy_m3u8: mkProxy(m3u8Url),
@@ -1680,7 +1847,7 @@ async function getStreams(slugOrUrl, fallbackTitle = '') {
     }];
 
     // For movies, also expose HDStream4u's HLS3 alternate CDN mirror for automatic fast failover
-    if (backupM3u8 && details.media_type !== 'tv') {
+    if (backupM3u8 && !isTvSeries) {
       entries.push({
         name: `${serverName} (Fast Mirror)`,
         episode: null,
@@ -1695,19 +1862,79 @@ async function getStreams(slugOrUrl, fallbackTitle = '') {
     }
 
     return entries;
-  });
+  };
 
-  let resolvedServers = rawResolved.flat();
+  let resolvedServers = [];
+
+  if (isTvSeries) {
+    // TV episodes: resolve concurrently in batches of 6 with fast per-embed deadlines
+    const rawResolved = await mapWithConcurrency(orderedPlayers, 6, async (p, idx) => {
+      let info = null;
+      try {
+        info = await resolvePlayerStream(p.embed_url || '', p.file_url || '', activeDom, { fast: true });
+      } catch { }
+      return buildPlayerEntries(p, idx, info);
+    });
+    resolvedServers = rawResolved.flat();
+  } else if (orderedPlayers.length > 0) {
+    // Movies: race all embeds concurrently + inline-verify master & lowest variant; return quickly once a verified CDN wins
+    resolvedServers = await new Promise((resolveRace) => {
+      const buckets = new Array(orderedPlayers.length).fill(null);
+      let completedPlayers = 0;
+      let settled = false;
+      let graceTimer = null;
+
+      const finishRace = () => {
+        if (settled) return;
+        settled = true;
+        if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+        resolveRace(buckets.filter(Boolean).flat());
+      };
+
+      const checkReady = () => {
+        if (settled) return;
+        const flat = buckets.filter(Boolean).flat();
+        // Prefer an adaptive non-s8 CDN before early-ending the race so HubStream/Play4u aren't cut off by single-1080p s8
+        const hasBestAdaptive = flat.some(
+          s => s._health && s._health.healthy && s._health.variantHealthy && s._health.segHealthy && s._health.adaptive && !s._health.isS8Edge
+        );
+        if (completedPlayers >= orderedPlayers.length) {
+          finishRace();
+          return;
+        }
+        if (hasBestAdaptive && !graceTimer) {
+          graceTimer = setTimeout(finishRace, 900);
+        }
+      };
+
+      orderedPlayers.forEach(async (p, idx) => {
+        let entries = [];
+        try {
+          const info = await resolvePlayerStream(p.embed_url || '', p.file_url || '', activeDom, { fast: true });
+          entries = buildPlayerEntries(p, idx, info);
+          await Promise.all(entries.map(async (s) => {
+            s._health = await verifyHlsCandidate(s.direct_m3u8, s.referer, s.stream_type, s.name);
+          }));
+        } catch {
+          entries = buildPlayerEntries(p, idx, null);
+        } finally {
+          buckets[idx] = entries;
+          completedPlayers += 1;
+          checkReady();
+        }
+      });
+    });
+  }
 
   // If no embed link yielded a stream, check hdplay4u.tv/watch/<imdbId> fallback when IMDb ID is known
   if (resolvedServers.every(s => !s.direct_m3u8) && details.imdb_url) {
     const imdbMatch = String(details.imdb_url).match(/tt\d+/i);
     if (imdbMatch) {
       const imdbWatchUrl = `https://hdplay4u.tv/watch/${imdbMatch[0]}`;
-      const p4uFallback = await extractPlay4uM3u8(imdbWatchUrl, activeDom);
+      const p4uFallback = await extractPlay4uM3u8(imdbWatchUrl, activeDom, { fast: true });
       if (p4uFallback && p4uFallback.m3u8) {
         const fbRef = p4uFallback.referer || 'https://hdplay4u.tv/';
-        resolvedServers.push({
+        const fbEntry = {
           name: 'HDPlay4u (IMDb Direct)',
           episode: null,
           embed_url: imdbWatchUrl,
@@ -1717,51 +1944,40 @@ async function getStreams(slugOrUrl, fallbackTitle = '') {
           stream_type: 'hls',
           file_page: imdbWatchUrl,
           has_direct_stream: true
-        });
+        };
+        if (!isTvSeries) {
+          fbEntry._health = await verifyHlsCandidate(fbEntry.direct_m3u8, fbEntry.referer, 'hls', fbEntry.name);
+        }
+        resolvedServers.push(fbEntry);
       }
     }
   }
 
-  // For single movies with multiple stream URLs, health-check & rank reliable fast CDNs first
-  // (HubStream/TurboEmbed/Play4u/Vidaraa & healthy HLS3 ahead of congested acek-cdn origin nodes)
-  if (details.media_type !== 'tv' && resolvedServers.filter(s => s.direct_m3u8).length > 1) {
-    const scored = await Promise.all(resolvedServers.map(async (s, origIdx) => {
-      if (!s.direct_m3u8) return { s, origIdx, healthy: false, tier: -1, latency: 99999 };
-      if (s.stream_type === 'mp4') return { s, origIdx, healthy: true, tier: 2, latency: 100 };
-      const t0 = Date.now();
-      let healthy = false;
-      try {
-        const txt = await httpRequest(s.direct_m3u8, {
-          timeout: 2600,
-          retries: 0,
-          headers: Object.assign(
-            { 'User-Agent': DEFAULT_HEADERS['User-Agent'], 'Accept': '*/*' },
-            s.referer ? { 'Referer': s.referer } : {}
-          )
-        });
-        healthy = typeof txt === 'string' && txt.includes('#EXTM3U');
-      } catch {
-        healthy = false;
-      }
-      const latency = Date.now() - t0;
-      const lowerUrl = s.direct_m3u8.toLowerCase();
-      let tier = 2;
-      if (!/acek-cdn\.com|dramiyos-cdn\.com/i.test(lowerUrl) && !s.name.includes('HDStream4u')) {
-        tier = 3; // Prefer HubStream / TurboEmbed / Play4u / Vidaraa fast CDNs
-      } else if (/dramiyos-cdn\.com/i.test(lowerUrl) || /\/hls3\//i.test(lowerUrl)) {
-        tier = 2; // Clean alternate CDN / HLS3 mirror
-      } else if (/m5qqjwpatpzb\.acek-cdn\.com/i.test(lowerUrl)) {
-        tier = 0; // Known throttled edge node — keep last as fallback
-      } else if (/acek-cdn\.com/i.test(lowerUrl)) {
-        tier = 1;
-      }
-      return { s, origIdx, healthy, tier, latency };
-    }));
+  // Rank verified, adaptive non-s8 lowest-latency CDNs first for single movies
+  if (!isTvSeries && resolvedServers.some(s => s.direct_m3u8)) {
+    const scored = resolvedServers.map((s, origIdx) => {
+      const h = s._health || { healthy: false, variantHealthy: false, segHealthy: false, adaptive: false, isS8Edge: false, tier: classifyCdnTier(s.direct_m3u8, s.name), latency: 99999 };
+      return {
+        s,
+        origIdx,
+        segHealthy: Boolean(h.segHealthy),
+        variantHealthy: Boolean(h.variantHealthy),
+        healthy: Boolean(h.healthy),
+        adaptivePreferred: Boolean(h.adaptive && !h.isS8Edge),
+        notS8: !h.isS8Edge,
+        tier: h.tier,
+        latency: h.latency
+      };
+    });
 
     scored.sort((a, b) => {
+      if (a.segHealthy !== b.segHealthy) return a.segHealthy ? -1 : 1;
+      if (a.variantHealthy !== b.variantHealthy) return a.variantHealthy ? -1 : 1;
       if (a.healthy !== b.healthy) return a.healthy ? -1 : 1;
       if (!a.s.direct_m3u8 && b.s.direct_m3u8) return 1;
       if (a.s.direct_m3u8 && !b.s.direct_m3u8) return -1;
+      if (a.adaptivePreferred !== b.adaptivePreferred) return a.adaptivePreferred ? -1 : 1;
+      if (a.notS8 !== b.notS8) return a.notS8 ? -1 : 1;
       if (a.tier !== b.tier) return b.tier - a.tier;
       return a.latency - b.latency;
     });
@@ -1769,7 +1985,10 @@ async function getStreams(slugOrUrl, fallbackTitle = '') {
     resolvedServers = scored.map(x => x.s);
   }
 
-  let validStreams = resolvedServers.filter(s => s.direct_m3u8);
+  // Strip internal health metadata before returning or caching
+  let validStreams = resolvedServers
+    .filter(s => s.direct_m3u8)
+    .map(({ _health, ...clean }) => clean);
 
   // Strict Single-Server Policy:
   // - For Movies: return ONLY the single healthiest verified direct HDHub4u stream (no multi-server list)
