@@ -358,6 +358,38 @@ router.get('/details', async (req, res) => {
   }
 });
 
+// 6b. GET /api/poster (Automatic genuine movie poster resolver for missing/broken 4K posters)
+router.get('/poster', async (req, res) => {
+  try {
+    const title = String(req.query.title || '').trim();
+    const year = req.query.year ? String(req.query.year).trim() : null;
+    const type = String(req.query.type || '').trim();
+    const urlParam = String(req.query.url || '').trim();
+    if (!title && !urlParam) {
+      return res.status(400).json({ status: 'error', message: "Missing 'title' or 'url' parameter" });
+    }
+
+    let poster = '';
+    if (title) {
+      poster = await scraper.lookupOfficialPoster({ title, year, mediaType: type });
+    }
+    if (!poster && urlParam) {
+      const det = await scraper.getDetails(urlParam, title);
+      if (det?.poster) poster = det.poster;
+    }
+
+    if (poster) {
+      res.set('Cache-Control', 'public, s-maxage=600, stale-while-revalidate=1800');
+    }
+    res.json({
+      status: 'success',
+      poster: poster || ''
+    });
+  } catch (err) {
+    res.status(500).json({ status: 'error', message: err.message });
+  }
+});
+
 // 7. GET & POST /api/streams and /api/scraper/streams
 // Single-Server Flow: User -> HDHub4u Scraper -> Best Verified Stream -> /api/proxy -> Built-in Player
 router.all(['/streams', '/scraper/streams'], async (req, res) => {
@@ -615,12 +647,12 @@ router.get('/proxy', async (req, res) => {
       };
 
       const upstreamCt = (proxyRes.headers['content-type'] || '').toLowerCase();
-      const shouldSniff = proxyRes.statusCode === 200 && (
+      const shouldSniff = proxyRes.statusCode === 200 && !upstreamCt.startsWith('image/') && (
         isPlaylistUrl ||
         isLikelyPlaylistUrl(currentTarget) ||
         upstreamCt.includes('mpegurl') ||
         /\/range\//i.test(currentTarget) ||
-        /\.(txt|css|html|js|png)(\?|$)/i.test(currentTarget)
+        /\.(txt|css|html|js)(\?|$)/i.test(currentTarget)
       );
 
       if (shouldSniff) {

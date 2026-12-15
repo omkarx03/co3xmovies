@@ -48,6 +48,14 @@ const _DOMAIN_CACHE = {
   expires_at: 0
 };
 
+let tmdbService = null;
+try {
+  tmdbService = require('../services/tmdb');
+} catch { }
+
+const _POSTER_CACHE = new Map();
+const POSTER_CACHE_TTL = 12 * 3600 * 1000; // 12h
+
 const _CACHE = new Map();
 const CACHE_TTL = 300 * 1000; // 5 min
 
@@ -239,6 +247,153 @@ async function getNotifications() {
   return [];
 }
 
+function isInvalidPosterUrl(rawUrl, forPoster = true) {
+  const s = String(rawUrl || '').trim();
+  if (!s) return true;
+  if (/^data:image\//i.test(s)) return true;
+  if (/wp-content\/themes\/|\/assets\/nav-|hdhub4ulogo|joinwhatsapp|join-?tg|telegram|whatsapp|download\.gif|emoji|sharethis|histats|favicon|avatar|placeholder|loading\.gif/i.test(s)) {
+    return true;
+  }
+  if (/(?:^|\/)(?:logo|icon|button|banner|badge|spacer|nav-[^/]*)[^/]*\.(?:png|jpg|jpeg|gif|webp|svg)(?:[?#]|$)/i.test(s)) {
+    return true;
+  }
+  if (forPoster && /vlcsnap|\.th\.(?:jpg|jpeg|png|webp)(?:[?#]|$)|[-_]frame\d+/i.test(s)) {
+    return true;
+  }
+  return false;
+}
+
+function normalizePosterUrl(rawUrl, activeDom = FALLBACK_SITE_DOMAIN) {
+  let s = String(rawUrl || '').trim();
+  if (!s) return '';
+  if (s.startsWith('//')) s = `https:${s}`;
+  if (!s.startsWith('http') && !s.startsWith('data:')) {
+    try { s = new url.URL(s, activeDom || FALLBACK_SITE_DOMAIN).href; } catch { return ''; }
+  }
+  if (isInvalidPosterUrl(s, true)) return '';
+
+  // Rewrite blocked/slow www.themoviedb.org or media.themoviedb.org -> fast image.tmdb.org CDN
+  s = s.replace(
+    /^https?:\/\/(?:www\.|media\.)?themoviedb\.org\/t\/p\/[^/]+\/(.*)$/i,
+    'https://image.tmdb.org/t/p/w500/$1'
+  );
+  // Ensure image.tmdb.org uses HTTPS and upgrade tiny face thumbnails to w500
+  s = s.replace(
+    /^http:\/\/image\.tmdb\.org\/t\/p\/(.*)$/i,
+    'https://image.tmdb.org/t/p/$1'
+  );
+  s = s.replace(
+    /^https:\/\/image\.tmdb\.org\/t\/p\/(?:w92|w154|w185|w188_and_h282_face|w300)\/(.*)$/i,
+    'https://image.tmdb.org/t/p/w500/$1'
+  );
+  return s;
+}
+
+function extractImgUrlsFromTag(imgTag, activeDom, forPoster = true) {
+  const attrs = ['data-lazy-src', 'data-src', 'data-original', 'src'];
+  for (const attr of attrs) {
+    const m = imgTag.match(new RegExp(`\\b${attr}=["']([^"']+)["']`, 'i'));
+    if (!m || !m[1]) continue;
+    let candidate = m[1].trim();
+    if (!candidate) continue;
+    if (candidate.startsWith('//')) candidate = `https:${candidate}`;
+    if (!candidate.startsWith('http') && !candidate.startsWith('data:')) {
+      try { candidate = new url.URL(candidate, activeDom).href; } catch { continue; }
+    }
+    if (forPoster) {
+      const normalized = normalizePosterUrl(candidate, activeDom);
+      if (normalized) return normalized;
+    } else if (!isInvalidPosterUrl(candidate, false)) {
+      return candidate;
+    }
+  }
+  return '';
+}
+
+function cleanMovieTitleForLookup(rawTitle) {
+  let clean = decodeHtmlEntities(String(rawTitle || ''))
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\|.*$/g, ' ')
+    .replace(/\((?:19\d\d|20\d\d)[^)]*\)/g, ' ')
+    .replace(/\((?:Season|S\d{1,2})[^)]*\)/gi, ' ')
+    .replace(/\b(?:4K|2160p|DS4K|UHD|1080p|720p|480p|WEB-?DL|WEBRip|BluRay|BRRip|HDRip|HDTC|HEVC|10Bit|x264|x265|ESubs|Dual\s*Audio|Multi\s*Audio|Full\s*Movie|Full\s*Series|Complete|Season\s*\d+|Uncut|Extended|Hindi|English|Tamil|Telugu|Malayalam|Kannada|Punjabi|Korean|Dubbed|DD\s*5\.1|DD5\.1|DD2\.0)\b[\s\S]*/gi, ' ')
+    .replace(/[:\-–|]+$/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean;
+}
+
+async function lookupOfficialPoster({ title = '', year = null, mediaType = '' } = {}) {
+  const cleanTitle = cleanMovieTitleForLookup(title);
+  if (!cleanTitle || cleanTitle.length < 2) return '';
+
+  const cacheKey = `${cleanTitle.toLowerCase()}|${year || ''}|${mediaType || ''}`;
+  const cached = _POSTER_CACHE.get(cacheKey);
+  if (cached && (Date.now() - cached.ts < POSTER_CACHE_TTL)) {
+    return cached.url;
+  }
+
+  let resolved = '';
+
+  // 1. TMDB API when API key is configured
+  if (tmdbService && tmdbService.hasApiKey()) {
+    try {
+      const res = await tmdbService.searchMovies(cleanTitle, 1);
+      const hit = (res?.movies || []).find((m) => m.poster_url && !m.poster_url.includes('unsplash.com'));
+      if (hit?.poster_url) resolved = normalizePosterUrl(hit.poster_url);
+    } catch { }
+  }
+
+  // 2. Official IMDb fast public suggestion index (no key required, high Indian + Global 4K coverage)
+  if (!resolved) {
+    try {
+      const imdbData = await httpRequest(
+        `https://v3.sg.media-imdb.com/suggestion/x/${encodeURIComponent(cleanTitle)}.json`,
+        { isJson: true, timeout: 4500, retries: 0 }
+      );
+      const list = Array.isArray(imdbData?.d) ? imdbData.d : [];
+      const candidates = list.filter((x) => x?.i?.imageUrl && (!x.qid || /movie|tvSeries|tvMiniSeries|tvMovie|short/i.test(x.qid)));
+      let best = null;
+      if (year) {
+        best = candidates.find((x) => String(x.y || '') === String(year));
+      }
+      if (!best) best = candidates[0];
+      if (best?.i?.imageUrl) {
+        resolved = best.i.imageUrl.replace(/\._V1_.*\.jpg$/i, '._V1_SX500.jpg');
+      }
+    } catch { }
+  }
+
+  // 3. TVMaze / iTunes fallback
+  if (!resolved && mediaType === 'tv') {
+    try {
+      const tv = await httpRequest(
+        `https://api.tvmaze.com/singlesearch/shows?q=${encodeURIComponent(cleanTitle)}`,
+        { isJson: true, timeout: 4000, retries: 0 }
+      );
+      if (tv?.image?.original || tv?.image?.medium) {
+        resolved = tv.image.original || tv.image.medium;
+      }
+    } catch { }
+  }
+
+  if (!resolved) {
+    try {
+      const it = await httpRequest(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(cleanTitle)}&media=movie&limit=3`,
+        { isJson: true, timeout: 4000, retries: 0 }
+      );
+      const art = it?.results?.[0]?.artworkUrl100;
+      if (art) resolved = art.replace(/100x100bb/i, '600x900bb');
+    } catch { }
+  }
+
+  if (resolved) {
+    _POSTER_CACHE.set(cacheKey, { ts: Date.now(), url: resolved });
+  }
+  return resolved;
+}
+
 function formatMediaItem(raw, currentDomain) {
   const name = decodeHtmlEntities(raw.name || raw.title || raw.post_title || 'Untitled');
 
@@ -285,7 +440,7 @@ function formatMediaItem(raw, currentDomain) {
     if (lowerName.includes(lang.toLowerCase())) audio.push(lang);
   });
 
-  const poster = raw.image || raw.poster || raw.post_thumbnail || '';
+  const poster = normalizePosterUrl(raw.image || raw.poster || raw.post_thumbnail || '', currentDomain);
 
   return {
     title: displayTitle,
@@ -364,10 +519,11 @@ function parseCategoryOrSearchHtml(html, activeDom) {
     }
     if (!titleRaw) continue;
 
-    const imgMatch = card.match(/<img[\s\S]*?(?:data-src|src)=["']([^"']+)["']/i);
-    let imgUrl = imgMatch ? imgMatch[1].trim() : '';
-    if (imgUrl && !imgUrl.startsWith('http')) {
-      try { imgUrl = new url.URL(imgUrl, activeDom).href; } catch { }
+    let imgUrl = '';
+    const imgTags = card.match(/<img\b[^>]*>/gi) || [];
+    for (const tag of imgTags) {
+      imgUrl = extractImgUrlsFromTag(tag, activeDom, true);
+      if (imgUrl) break;
     }
 
     results.push(formatMediaItem({ name: titleRaw, image: imgUrl, slug: itemLink }, activeDom));
@@ -413,7 +569,28 @@ async function search(query, page = 1) {
     page
   }, activeDom);
 
-  // 2. Fallback: Direct HTML search if Pingora returned empty
+  // 2. Fallback: Retry stripped title when query includes 4K / quality keywords (e.g. "Dune 4K" -> "Dune")
+  if (results.length === 0) {
+    const strippedQ = cleanQ
+      .replace(/\b(?:4k|uhd|ds4k|2160p|1080p|720p|480p|web-?dl|bluray|hdr|movies?|hd|full)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (strippedQ && strippedQ.toLowerCase() !== cleanQ.toLowerCase()) {
+      results = await queryPingora({
+        q: strippedQ,
+        query_by: 'post_title,category,stars,director,imdb_id',
+        query_by_weights: '4,2,2,2,4',
+        sort_by: 'sort_by_date:desc',
+        limit: 24,
+        per_page: 24,
+        highlight_fields: 'none',
+        use_cache: 'true',
+        page
+      }, activeDom);
+    }
+  }
+
+  // 3. Fallback: Direct HTML search if Pingora returned empty
   if (results.length === 0) {
     const encodedQ = encodeURIComponent(cleanQ);
     const searchUrl = page > 1
@@ -423,7 +600,7 @@ async function search(query, page = 1) {
     results = parseCategoryOrSearchHtml(html, activeDom);
   }
 
-  // 3. Fallback: Search cached trending & featured feeds
+  // 4. Fallback: Search cached trending & featured feeds
   if (results.length === 0) {
     try {
       const ping = await fetchPingData();
@@ -436,6 +613,24 @@ async function search(query, page = 1) {
         }
       });
     } catch { }
+  }
+
+  // 5. Enrich any missing posters cleanly using official poster lookup (IMDb/TMDB/TVMaze)
+  const missingPosterItems = results.filter(r => !r.poster).slice(0, 10);
+  if (missingPosterItems.length > 0) {
+    await Promise.allSettled(
+      missingPosterItems.map(async (item) => {
+        const resolved = await lookupOfficialPoster({
+          title: item.title || item.full_title,
+          year: item.year,
+          mediaType: item.media_type
+        });
+        if (resolved) {
+          item.poster = resolved;
+          item.image = resolved;
+        }
+      })
+    );
   }
 
   if (results.length > 0) {
@@ -718,21 +913,54 @@ async function getDetails(slugOrUrl, fallbackTitle = '') {
     trailerUrl = `https://www.youtube.com/embed/${ytMatch[1]}`;
   }
 
-  const imgRegex = /<img[^>]+(?:data-src|src)=["']([^"']+)["']/gi;
+  // Extract og:image / twitter:image meta tag first (avoids header nav icons like nav-4k.png)
+  const ogMatch = html.match(/<meta[^>]+(?:property=["']og:image["']|name=["']twitter:image["'])[^>]+content=["']([^"']+)["']/i)
+    || html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+(?:property=["']og:image["']|name=["']twitter:image["'])/i);
+  const metaPoster = ogMatch ? normalizePosterUrl(ogMatch[1], activeDom) : '';
+
+  // Prefer post body content when scanning <img> tags
+  const articleMatch = html.match(/<(?:main|article)[\s\S]*$/i)
+    || html.match(/<div[^>]+class=["'][^"']*entry-content[^"']*["'][\s\S]*$/i);
+  const scanHtml = articleMatch ? articleMatch[0] : html;
+
+  const imgTagRegex = /<img\b[^>]*>/gi;
   let imgMatch;
   let poster = '';
   const screenshots = [];
-  while ((imgMatch = imgRegex.exec(html)) !== null) {
-    let src = imgMatch[1].trim();
-    if (!src.startsWith('http')) {
-      try { src = new url.URL(src, activeDom).href; } catch { continue; }
+  while ((imgMatch = imgTagRegex.exec(scanHtml)) !== null) {
+    const tag = imgMatch[0];
+    const cleanPosterUrl = extractImgUrlsFromTag(tag, activeDom, true);
+    if (cleanPosterUrl) {
+      if (!poster) {
+        poster = cleanPosterUrl;
+        continue;
+      }
+      // Upgrade poster if previous candidate was non-TMDB and this one is official TMDB/IMDb artwork
+      if (/image\.tmdb\.org|m\.media-amazon\.com/i.test(cleanPosterUrl) && !/image\.tmdb\.org|m\.media-amazon\.com/i.test(poster)) {
+        screenshots.push(poster);
+        poster = cleanPosterUrl;
+        continue;
+      }
     }
-    if (/logo|icon|button|banner|telegram|whatsapp|download\.gif|emoji|sharethis|histats/i.test(src)) continue;
-    if (!poster) {
-      poster = src;
-    } else if (screenshots.length < 6) {
-      screenshots.push(src);
+    const shotUrl = extractImgUrlsFromTag(tag, activeDom, false);
+    if (shotUrl && shotUrl !== poster && screenshots.length < 6 && !screenshots.includes(shotUrl)) {
+      screenshots.push(shotUrl);
     }
+  }
+
+  if (!poster && metaPoster) {
+    poster = metaPoster;
+  } else if (metaPoster && !/image\.tmdb\.org|m\.media-amazon\.com/i.test(poster) && /image\.tmdb\.org|m\.media-amazon\.com/i.test(metaPoster)) {
+    poster = metaPoster;
+  }
+
+  const isSeriesGuess = /season|series|episode/i.test(fullTitle);
+  if (!poster) {
+    poster = await lookupOfficialPoster({
+      title: titleClean || fallbackTitle,
+      year,
+      mediaType: isSeriesGuess ? 'tv' : 'movie'
+    });
   }
 
   let storyline = '';
@@ -1535,7 +1763,11 @@ module.exports = {
   getCategory,
   search,
   getDetails,
-  getStreams
+  getStreams,
+  normalizePosterUrl,
+  isInvalidPosterUrl,
+  cleanMovieTitleForLookup,
+  lookupOfficialPoster
 };
 
 if (require.main === module) {

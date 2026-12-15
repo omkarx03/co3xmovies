@@ -167,6 +167,137 @@
     return Array.isArray(fallbackArr) ? fallbackArr.filter(Boolean) : [];
   }
 
+  const posterLookupCache = new Map();
+
+  function sanitizePosterUrl(rawUrl) {
+    let s = String(rawUrl || '').trim();
+    if (!s || s === POSTER_FALLBACK) return '';
+    if (/^data:image\//i.test(s)) return '';
+    if (/wp-content\/themes\/|\/assets\/nav-|hdhub4ulogo|joinwhatsapp|join-?tg|telegram|whatsapp|download\.gif|emoji|sharethis|histats|favicon|avatar|placeholder|loading\.gif/i.test(s)) {
+      return '';
+    }
+    if (/(?:^|\/)(?:logo|icon|button|banner|badge|spacer|nav-[^/]*)[^/]*\.(?:png|jpg|jpeg|gif|webp|svg)(?:[?#]|$)/i.test(s)) {
+      return '';
+    }
+    if (/vlcsnap|\.th\.(?:jpg|jpeg|png|webp)(?:[?#]|$)|[-_]frame\d+/i.test(s)) {
+      return '';
+    }
+    if (s.startsWith('//')) s = `https:${s}`;
+    s = s.replace(
+      /^https?:\/\/(?:www\.|media\.)?themoviedb\.org\/t\/p\/[^/]+\/(.*)$/i,
+      'https://image.tmdb.org/t/p/w500/$1'
+    );
+    s = s.replace(
+      /^http:\/\/image\.tmdb\.org\/t\/p\/(.*)$/i,
+      'https://image.tmdb.org/t/p/$1'
+    );
+    s = s.replace(
+      /^https:\/\/image\.tmdb\.org\/t\/p\/(?:w92|w154|w185|w188_and_h282_face|w300)\/(.*)$/i,
+      'https://image.tmdb.org/t/p/w500/$1'
+    );
+    return s;
+  }
+
+  function resolveOfficialPosterClient(movie) {
+    if (!movie) return Promise.resolve('');
+    const key = normalizeMovieKey(movie) || (movie.title || '').toLowerCase();
+    if (posterLookupCache.has(key)) {
+      const entry = posterLookupCache.get(key);
+      return entry instanceof Promise ? entry : Promise.resolve(entry);
+    }
+    const params = new URLSearchParams();
+    if (movie.title) params.set('title', movie.title);
+    if (movie.year) params.set('year', String(movie.year));
+    if (movie.media_type) params.set('type', movie.media_type);
+    if (movie.slug && !String(movie.slug).startsWith('search:')) params.set('url', movie.slug);
+
+    const p = apiGet(`/api/poster?${params.toString()}`, { timeout: 9000 })
+      .then((res) => {
+        const clean = sanitizePosterUrl(res?.poster || '');
+        posterLookupCache.set(key, clean);
+        return clean;
+      })
+      .catch(() => {
+        posterLookupCache.set(key, '');
+        return '';
+      });
+    posterLookupCache.set(key, p);
+    return p;
+  }
+
+  function applyResilientPoster(imgEl, movie, { bgEl = null } = {}) {
+    if (!imgEl || !movie) return;
+    const reqToken = String((Number(imgEl.dataset.posterReqToken || '0')) + 1);
+    imgEl.dataset.posterReqToken = reqToken;
+    imgEl.referrerPolicy = 'no-referrer';
+
+    const cleanInitial = sanitizePosterUrl(movie.poster);
+    if (cleanInitial) movie.poster = cleanInitial;
+
+    const updateBg = (src) => {
+      if (bgEl && src && src !== POSTER_FALLBACK) {
+        bgEl.style.backgroundImage = `url("${src}")`;
+      }
+    };
+
+    const tryOfficialLookup = () => {
+      imgEl.dataset.posterStage = 'api';
+      resolveOfficialPosterClient(movie).then((resolved) => {
+        if (imgEl.dataset.posterReqToken !== reqToken) return;
+        if (!resolved || resolved === imgEl.dataset.directSrc) {
+          imgEl.dataset.posterStage = 'fallback';
+          imgEl.src = POSTER_FALLBACK;
+          return;
+        }
+        movie.poster = resolved;
+        imgEl.dataset.directSrc = resolved;
+        imgEl.dataset.posterStage = 'resolved-direct';
+        imgEl.src = resolved;
+        updateBg(resolved);
+      });
+    };
+
+    imgEl.onerror = () => {
+      if (imgEl.dataset.posterReqToken !== reqToken) return;
+      const stage = imgEl.dataset.posterStage || '';
+      const orig = imgEl.dataset.directSrc || '';
+      if (stage === 'direct' && orig && !orig.includes('/api/proxy')) {
+        imgEl.dataset.posterStage = 'proxy';
+        const proxied = `${API_BASE}/api/proxy?url=${encodeURIComponent(orig)}`;
+        imgEl.src = proxied;
+        updateBg(proxied);
+        return;
+      }
+      if (stage === 'resolved-direct' && orig && !orig.includes('/api/proxy')) {
+        imgEl.dataset.posterStage = 'fallback';
+        const proxied = `${API_BASE}/api/proxy?url=${encodeURIComponent(orig)}`;
+        imgEl.src = proxied;
+        updateBg(proxied);
+        return;
+      }
+      if (stage === 'direct' || stage === 'proxy') {
+        tryOfficialLookup();
+        return;
+      }
+      imgEl.dataset.posterStage = 'fallback';
+      imgEl.src = POSTER_FALLBACK;
+    };
+
+    if (cleanInitial) {
+      imgEl.dataset.directSrc = cleanInitial;
+      imgEl.dataset.posterStage = 'direct';
+      if (imgEl.getAttribute('src') !== cleanInitial) {
+        imgEl.src = cleanInitial;
+      }
+      updateBg(cleanInitial);
+    } else {
+      imgEl.dataset.directSrc = '';
+      imgEl.dataset.posterStage = 'api';
+      imgEl.src = POSTER_FALLBACK;
+      tryOfficialLookup();
+    }
+  }
+
   function normalizeItem(raw) {
     if (!raw) return null;
     const title = raw.title || raw.name || raw.full_title || '';
@@ -174,7 +305,7 @@
 
     const fullTitle = raw.full_title || title;
     const slug = raw.slug || raw.detail_url || raw.url || String(raw.id || '');
-    const poster = raw.poster || raw.image || raw.poster_path || '';
+    const poster = sanitizePosterUrl(raw.poster || raw.image || raw.poster_path || '');
     const year = raw.year || (raw.release_year ? String(raw.release_year) : '') || '';
     const rawRating = raw.rating ?? raw.imdb_rating ?? raw.vote_average;
     const rating = rawRating && String(rawRating).toUpperCase() !== 'N/A' ? String(rawRating) : '';
@@ -471,7 +602,7 @@
     card.setAttribute('role', 'button');
     card.setAttribute('aria-label', movie.title);
 
-    const posterSrc = movie.poster || POSTER_FALLBACK;
+    const posterSrc = sanitizePosterUrl(movie.poster) || POSTER_FALLBACK;
     const primaryQuality = (movie.qualities && movie.qualities[0]) || 'HD';
     const languageText = (movie.audio && movie.audio.slice(0, 2).join(' • ')) || 'Multi Audio';
     const yearText = movie.year || 'New';
@@ -490,7 +621,7 @@
 
     card.innerHTML = `
       <div class="card-poster-box">
-        <img class="card-poster-img" src="${escapeHtml(posterSrc)}" alt="${escapeHtml(movie.title)}" loading="lazy" decoding="async">
+        <img class="card-poster-img" src="${escapeHtml(posterSrc)}" alt="${escapeHtml(movie.title)}" referrerpolicy="no-referrer" loading="lazy" decoding="async">
         <div class="card-poster-scrim"></div>
         <span class="card-quality-badge">${escapeHtml(primaryQuality)}</span>
         ${ratingBadge}
@@ -511,12 +642,7 @@
     `;
 
     const img = card.querySelector('.card-poster-img');
-    img.addEventListener('error', () => {
-      if (!img.dataset.fallbackApplied) {
-        img.dataset.fallbackApplied = '1';
-        img.src = POSTER_FALLBACK;
-      }
-    });
+    applyResilientPoster(img, movie);
 
     card.querySelector('.card-wl-btn').addEventListener('click', (e) => {
       e.stopPropagation();
@@ -638,21 +764,12 @@
     heroMovie = movie;
 
     const bg = $('#hero-bg');
-    if (bg && movie.poster) {
-      bg.style.backgroundImage = `url("${movie.poster}")`;
-    }
-
     const posterImg = $('#hero-poster-img');
     if (posterImg) {
-      posterImg.dataset.fallbackApplied = '';
-      posterImg.src = movie.poster || POSTER_FALLBACK;
       posterImg.alt = `${movie.title} poster`;
-      posterImg.onerror = () => {
-        if (!posterImg.dataset.fallbackApplied) {
-          posterImg.dataset.fallbackApplied = '1';
-          posterImg.src = POSTER_FALLBACK;
-        }
-      };
+      applyResilientPoster(posterImg, movie, { bgEl: bg });
+    } else if (bg && movie.poster) {
+      bg.style.backgroundImage = `url("${movie.poster}")`;
     }
 
     const tags = [];
@@ -1087,7 +1204,9 @@
       if (loadingEl) loadingEl.hidden = true;
 
       const qLower = clean.toLowerCase();
-      const qTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
+      const rawTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
+      const qTokensFiltered = rawTokens.filter((t) => !/^(4k|2160p|ds4k|uhd|hd|movie|movies)$/.test(t));
+      const qTokens = qTokensFiltered.length > 0 ? qTokensFiltered : rawTokens;
       const matchesTokens = (item) => {
         const hay = `${item.title} ${item.full_title} ${item.caption} ${item.slug}`.toLowerCase();
         if (qTokens.length === 0) return hay.includes(qLower);
@@ -1161,12 +1280,15 @@
   }
 
   function populateDetailView(movie, detailsData) {
+    const cleanDetailPoster = detailsData ? sanitizePosterUrl(detailsData.poster) : '';
+    const cleanCardPoster = sanitizePosterUrl(movie.poster);
     const merged = {
       ...movie,
+      poster: cleanDetailPoster || cleanCardPoster,
       ...(detailsData ? {
         title: detailsData.title || movie.title,
         full_title: detailsData.full_title || movie.full_title || movie.title,
-        poster: detailsData.poster || movie.poster,
+        poster: cleanDetailPoster || cleanCardPoster,
         year: detailsData.year ? String(detailsData.year) : movie.year,
         rating: (detailsData.rating && detailsData.rating !== 'N/A') ? String(detailsData.rating) : movie.rating,
         storyline: detailsData.storyline || '',
@@ -1191,20 +1313,14 @@
     state.currentDetail = merged;
 
     const heroBg = $('#detail-hero-bg');
+    const posterImg = $('#detail-poster');
     if (heroBg) {
       heroBg.style.backgroundImage = merged.poster ? `url("${merged.poster}")` : 'none';
     }
-
-    const posterImg = $('#detail-poster');
-    posterImg.dataset.fallbackApplied = '';
-    posterImg.src = merged.poster || POSTER_FALLBACK;
-    posterImg.alt = merged.title;
-    posterImg.onerror = () => {
-      if (!posterImg.dataset.fallbackApplied) {
-        posterImg.dataset.fallbackApplied = '1';
-        posterImg.src = POSTER_FALLBACK;
-      }
-    };
+    if (posterImg) {
+      posterImg.alt = merged.title;
+      applyResilientPoster(posterImg, merged, { bgEl: heroBg });
+    }
 
     $('#detail-title').textContent = merged.title;
     const fullTitleEl = $('#detail-full-title');
