@@ -988,16 +988,19 @@ async function getDetails(slugOrUrl, fallbackTitle = '', options = {}) {
   if (cached) return cached;
 
   const html = options.fast
-    ? await fastFetchText(itemUrl, 4800)
+    ? await fastFetchText(itemUrl, 4000)
     : await httpRequest(itemUrl, { timeout: 11000, retries: 1 });
   if (!html) {
-    const slugQuery = fallbackTitle || slugOrUrl.replace(/^https?:\/\/[^\/]+\//, '').replace(/-/g, ' ').replace(/^\/|\/$/g, '');
-    if (slugQuery) {
-      const searchRes = await search(slugQuery);
-      if (searchRes && searchRes.length > 0) {
-        const topUrl = searchRes[0].detail_url || searchRes[0].slug;
-        if (topUrl && !topUrl.startsWith('search:') && topUrl !== itemUrl) {
-          return getDetails(topUrl, fallbackTitle, options);
+    if (!options._retried) {
+      const slugQuery = fallbackTitle || slugOrUrl.replace(/^https?:\/\/[^\/]+\//, '').replace(/-/g, ' ').replace(/^\/|\/$/g, '');
+      if (slugQuery) {
+        const searchRes = await search(slugQuery);
+        if (searchRes && searchRes.length > 0) {
+          const topUrl = searchRes[0].detail_url || searchRes[0].slug;
+          const normTop = topUrl ? normalizeDetailTarget(topUrl, activeDom).url : '';
+          if (topUrl && !topUrl.startsWith('search:') && normTop && normTop !== itemUrl) {
+            return getDetails(topUrl, fallbackTitle, { ...options, _retried: true });
+          }
         }
       }
     }
@@ -1301,14 +1304,15 @@ async function resolveTurboEmbedUrl(embedUrl, { fast = false } = {}) {
       'Origin': parsed.origin
     };
     let encryptedPayload = '';
+    const tTrack0 = Date.now();
     if (typeof fetch === 'function') {
       try {
-        const fr = await fetch(trackingUrl, { headers: trackingHeaders, signal: AbortSignal.timeout(fast ? 3400 : 7000) });
+        const fr = await fetch(trackingUrl, { headers: trackingHeaders, signal: AbortSignal.timeout(fast ? 5000 : 8000) });
         encryptedPayload = fr.headers.get('x-tracking') || '';
         try { await fr.body?.cancel(); } catch { }
       } catch { }
     }
-    if (!encryptedPayload) {
+    if (!encryptedPayload && (Date.now() - tTrack0) < 2200) {
       const resp = await httpRequest(trackingUrl, {
         returnHeaders: true,
         timeout: fast ? 3600 : 8500,
@@ -1365,13 +1369,14 @@ async function extractHubstreamM3u8(targetUrl, { fast = false } = {}) {
     'Origin': 'https://hubstream.art'
   };
   let resolveJson = null;
+  const tHs0 = Date.now();
   if (typeof fetch === 'function') {
     try {
-      const fr = await fetch(resolveApiUrl, { headers: resolveHeaders, signal: AbortSignal.timeout(fast ? 3400 : 6000) });
+      const fr = await fetch(resolveApiUrl, { headers: resolveHeaders, signal: AbortSignal.timeout(fast ? 4800 : 7000) });
       if (fr.ok) resolveJson = await fr.json();
     } catch { }
   }
-  if (!resolveJson) {
+  if (!resolveJson && (Date.now() - tHs0) < 2200) {
     resolveJson = await httpRequest(resolveApiUrl, {
       isJson: true,
       timeout: fast ? 3600 : 7000,
@@ -1580,19 +1585,20 @@ async function extractPlay4uM3u8(targetUrl, activeDom, { fast = false } = {}) {
       'Referer': `${activeDom || FALLBACK_SITE_DOMAIN}/`
     };
     let resp = null;
+    const tP4u0 = Date.now();
     if (typeof fetch === 'function') {
       try {
-        const fr = await fetch(targetUrl, { headers: hdrs, redirect: 'follow', signal: AbortSignal.timeout(fast ? 3800 : 8000) });
+        const fr = await fetch(targetUrl, { headers: hdrs, redirect: 'follow', signal: AbortSignal.timeout(fast ? 5000 : 8000) });
         if (fr.ok) {
           resp = { body: await fr.text(), finalUrl: fr.url || targetUrl };
         }
       } catch { }
     }
-    if (!resp) {
+    if (!resp && (Date.now() - tP4u0) < 2200) {
       resp = await httpRequest(targetUrl, {
         returnHeaders: true,
         headers: hdrs,
-        timeout: fast ? 4000 : 9000,
+        timeout: fast ? 3800 : 9000,
         retries: 0
       });
     }
@@ -1662,8 +1668,7 @@ function decodeGadgetWebToken(token) {
   return '';
 }
 
-async function fastFetchText(targetUrl, timeoutMs = 3200, extraHeaders = {}) {
-  const t0 = Date.now();
+async function fastFetchText(targetUrl, timeoutMs = 3800, extraHeaders = {}) {
   if (typeof fetch === 'function') {
     try {
       const r = await fetch(targetUrl, {
@@ -1676,12 +1681,7 @@ async function fastFetchText(targetUrl, timeoutMs = 3200, extraHeaders = {}) {
       if (r.ok) return await r.text();
     } catch { }
   }
-  // Only run legacy httpRequest fallback if fetch failed rapidly (e.g. SNI/TLS issue) rather than timing out slowly
-  const remaining = Math.max(0, timeoutMs - (Date.now() - t0));
-  if ((Date.now() - t0) > 2600 && remaining < 1200) {
-    return '';
-  }
-  return await httpRequest(targetUrl, { timeout: Math.max(2200, remaining || timeoutMs), retries: 0, fresh: true, headers: extraHeaders }) || '';
+  return await httpRequest(targetUrl, { timeout: Math.min(timeoutMs, 3400), retries: 0, fresh: true, headers: extraHeaders }) || '';
 }
 
 async function resolveGadgetWebUrl(wrappedUrl, { fast = false } = {}) {
@@ -1767,15 +1767,16 @@ async function extractHdstream4uM3u8(embedUrl, fileUrl, { fast = false } = {}) {
     'Referer': fileUrl || `${embedOrigin}/`
   };
   let resp = null;
+  const tHds0 = Date.now();
   if (typeof fetch === 'function') {
     try {
-      const fr = await fetch(targetUrl, { headers: reqHdrs, redirect: 'follow', signal: AbortSignal.timeout(fast ? 3600 : 7500) });
+      const fr = await fetch(targetUrl, { headers: reqHdrs, redirect: 'follow', signal: AbortSignal.timeout(fast ? 5000 : 8000) });
       if (fr.ok) {
         resp = { body: await fr.text(), finalUrl: fr.url || targetUrl };
       }
     } catch { }
   }
-  if (!resp) {
+  if (!resp && (Date.now() - tHds0) < 2200) {
     resp = await httpRequest(targetUrl, {
       returnHeaders: true,
       headers: reqHdrs,
@@ -1928,10 +1929,10 @@ async function verifyHlsCandidate(streamUrl, referer = '', streamType = 'hls', n
       try {
         let vText = '';
         if (typeof fetch === 'function') {
-          const vr = await fetch(variants[0].url, { headers, signal: AbortSignal.timeout(2600) });
+          const vr = await fetch(variants[0].url, { headers, signal: AbortSignal.timeout(2400) });
           if (vr.ok) vText = await vr.text();
         } else {
-          vText = await httpRequest(variants[0].url, { timeout: 2600, retries: 0, fresh: true, headers }) || '';
+          vText = await httpRequest(variants[0].url, { timeout: 2400, retries: 0, fresh: true, headers }) || '';
         }
         if (vText.includes('#EXTM3U')) {
           variantHealthy = true;
@@ -1953,7 +1954,7 @@ async function verifyHlsCandidate(streamUrl, referer = '', streamType = 'hls', n
     let segHealthy = false;
     if (variantHealthy && firstSegUrl && typeof fetch === 'function') {
       const segCtrl = new AbortController();
-      const segTimer = setTimeout(() => { try { segCtrl.abort(); } catch { } }, 2500);
+      const segTimer = setTimeout(() => { try { segCtrl.abort(); } catch { } }, 2200);
       try {
         const sr = await fetch(firstSegUrl, { headers, signal: segCtrl.signal });
         if (sr.ok && sr.body) {
@@ -1986,19 +1987,19 @@ async function resolveSingleHubcloudItem(item) {
 
   let hubcloudUrl = /hubcloud/i.test(target) ? target : '';
   if (!hubcloudUrl) {
-    const hbHtml = await fastFetchText(target, 3000);
+    const hbHtml = await fastFetchText(target, 3600);
     const hcMatch = (hbHtml || '').match(/https?:\/\/[^"'<>\s]*hubcloud[^"'<>\s]+/i);
     if (hcMatch) hubcloudUrl = hcMatch[0];
   }
   if (!hubcloudUrl) return null;
 
-  const hcHtml = await fastFetchText(hubcloudUrl, 3200);
+  const hcHtml = await fastFetchText(hubcloudUrl, 3800);
   if (!hcHtml) return null;
   const genMatch = hcHtml.match(/var\s+url\s*=\s*['"]([^'"]+)['"]/i) ||
     hcHtml.match(/href=['"]([^'"]*hubcloud\.php[^'"]*)['"]/i);
   const step2Url = genMatch ? new url.URL(genMatch[1], hubcloudUrl).href : hubcloudUrl;
 
-  const step2Html = await fastFetchText(step2Url, 3200, { Referer: hubcloudUrl });
+  const step2Html = await fastFetchText(step2Url, 3800, { Referer: hubcloudUrl });
   if (!step2Html) return null;
 
   const pdMatches = [...step2Html.matchAll(/https?:\/\/pixeldrain\.(?:dev|com|net)\/u\/([a-zA-Z0-9]+)/gi)].slice(0, 2);
@@ -2008,8 +2009,8 @@ async function resolveSingleHubcloudItem(item) {
     const apiUrl = `https://pixeldrain.dev/api/file/${m[1]}`;
     try {
       const headRes = typeof fetch === 'function'
-        ? await fetch(apiUrl, { method: 'HEAD', signal: AbortSignal.timeout(2000) })
-        : await httpRequest(apiUrl, { returnHeaders: true, timeout: 2000, retries: 0, headers: { Range: 'bytes=0-1023' } });
+        ? await fetch(apiUrl, { method: 'HEAD', signal: AbortSignal.timeout(2600) })
+        : await httpRequest(apiUrl, { returnHeaders: true, timeout: 2600, retries: 0, headers: { Range: 'bytes=0-1023' } });
       const ok = headRes && (headRes.ok || (headRes.status >= 200 && headRes.status < 300));
       const ct = headRes?.headers?.get ? (headRes.headers.get('content-type') || '') : (headRes?.headers?.['content-type'] || '');
       if (ok && /video|matroska|mp4|octet-stream/i.test(ct)) {
@@ -2034,14 +2035,14 @@ async function extractHubcloudFallback(downloadLinks = []) {
     .sort((a, b) => {
       const rank = (d) => {
         const s = `${d.quality || ''} ${d.label || ''}`.toLowerCase();
-        if (/480p/.test(s)) return 3;
-        if (/720p/.test(s)) return 2;
+        if (/720p/.test(s)) return 3;
+        if (/480p/.test(s)) return 2;
         if (/1080p/.test(s)) return 1;
         return 0;
       };
       return rank(b) - rank(a);
     })
-    .slice(0, 2);
+    .slice(0, 3);
 
   if (candidates.length === 0) return null;
   // Race top candidates in parallel and resolve on the first verified Pixeldrain Range mirror
@@ -2268,7 +2269,7 @@ async function getStreams(slugOrUrl, fallbackTitle = '', options = {}) {
         resolveRace(buckets.filter(Boolean).flat());
       };
 
-      hardCapTimer = setTimeout(finishRace, 6800);
+      hardCapTimer = setTimeout(finishRace, 7600);
 
       const checkReady = () => {
         if (settled) return;

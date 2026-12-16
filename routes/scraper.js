@@ -563,7 +563,7 @@ router.get('/proxy', async (req, res) => {
     activeFetchCtrl = ctrl;
     let headerTimedOut = false;
     let bodyStallTimer = null;
-    const hdrTimeoutMs = timeoutOverrideMs || (isPlaylistUrl ? 4800 : 4200);
+    const hdrTimeoutMs = timeoutOverrideMs || ((isPlaylistUrl || /\/range\//i.test(target)) ? 4800 : 4200);
     const hdrTimer = setTimeout(() => {
       headerTimedOut = true;
       try { ctrl.abort(); } catch { }
@@ -596,12 +596,13 @@ router.get('/proxy', async (req, res) => {
         /action=watch|multidownload/i.test(finalUrl) ||
         contentLengthNum > 12 * 1024 * 1024;
       const upstreamCt = (upstreamHdrs['content-type'] || '').toLowerCase();
-      const shouldSniff = upRes.status === 200 && !upstreamCt.startsWith('image/') && (
+      const shouldSniff = upRes.status === 200 && !isProgressive && (
         isPlaylistUrl ||
         isLikelyPlaylistUrl(finalUrl) ||
         upstreamCt.includes('mpegurl') ||
         /\/range\//i.test(finalUrl) ||
-        /\.(txt|css|html|js)(\?|$)/i.test(finalUrl)
+        /\.(txt|css|html|js)(\?|$)/i.test(finalUrl) ||
+        (upstreamCt.startsWith('image/') && contentLengthNum < 1536 * 1024)
       );
 
       // Avoid buffering massive files via sniff/reader if upstream turned out to be >12MB progressive media
@@ -637,7 +638,7 @@ router.get('/proxy', async (req, res) => {
           try { ctrl.abort(); } catch { }
           try { reader.cancel().catch(() => {}); } catch { }
           if (!res.writableEnded) res.destroy();
-        }, 7500);
+        }, 11000);
       };
 
       let mode = shouldSniff ? 'sniffing' : 'stream'; // 'sniffing' -> 'playlist' | 'stream'
