@@ -8,8 +8,19 @@ const db = require('./db/database');
 const { seedDatabase } = require('./db/seed_data');
 const { authenticateToken } = require('./middleware/auth');
 
-// Initialize database with premium seeds
-seedDatabase(db);
+// Lazily seed JSON database only when DB-backed routes are accessed so streaming/proxy lambdas boot fast
+let _dbSeeded = false;
+function ensureDbSeeded(req, res, next) {
+  if (!_dbSeeded) {
+    _dbSeeded = true;
+    try {
+      seedDatabase(db);
+    } catch (err) {
+      console.error('[Seed Error]:', err);
+    }
+  }
+  next();
+}
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -22,20 +33,26 @@ app.use(cors({
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
-app.use(authenticateToken);
+app.use((req, res, next) => {
+  // High-throughput HLS proxy & public catalog endpoints skip auth header parsing/DB lookups
+  if (req.path.startsWith('/api/proxy') || req.path === '/api/health') {
+    return next();
+  }
+  return authenticateToken(req, res, next);
+});
 
 // Static assets
 app.use(express.static(path.join(__dirname, 'public')));
 
-// API Routes
-app.use('/api/auth', require('./routes/auth'));
-app.use('/api/wealth', require('./routes/wealth'));
-app.use('/api/movies', require('./routes/movies'));
-app.use('/api/watchlist', require('./routes/watchlist'));
-app.use('/api/history', require('./routes/history'));
-app.use('/api/downloads', require('./routes/downloads'));
-app.use('/api/admin', require('./routes/admin'));
-app.use('/api/stream', require('./routes/stream'));
+// API Routes (scraper routes stay free of cold DB seeding I/O)
+app.use('/api/auth', ensureDbSeeded, require('./routes/auth'));
+app.use('/api/wealth', ensureDbSeeded, require('./routes/wealth'));
+app.use('/api/movies', ensureDbSeeded, require('./routes/movies'));
+app.use('/api/watchlist', ensureDbSeeded, require('./routes/watchlist'));
+app.use('/api/history', ensureDbSeeded, require('./routes/history'));
+app.use('/api/downloads', ensureDbSeeded, require('./routes/downloads'));
+app.use('/api/admin', ensureDbSeeded, require('./routes/admin'));
+app.use('/api/stream', ensureDbSeeded, require('./routes/stream'));
 app.use('/api', require('./routes/scraper'));
 
 // Health check endpoint

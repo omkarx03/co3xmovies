@@ -789,73 +789,6 @@
 
   const prewarmedStreamKeys = new Set();
   const enrichedHeroSlugs = new Set();
-  const directCorsHostCache = new Map(); // origin -> boolean | Promise<boolean>
-
-  async function probeDirectCorsUrl(directUrl, timeoutMs = 1300) {
-    if (!directUrl || typeof fetch !== 'function') return false;
-    let origin = '';
-    try {
-      origin = new URL(directUrl).origin;
-    } catch {
-      return false;
-    }
-    if (directCorsHostCache.has(origin)) {
-      const cached = directCorsHostCache.get(origin);
-      return typeof cached === 'boolean' ? cached : await cached;
-    }
-
-    const p = (async () => {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-      try {
-        const res = await fetch(directUrl, {
-          method: 'GET',
-          credentials: 'omit',
-          signal: ctrl.signal
-        });
-        if (!res.ok) return false;
-        const text = await res.text();
-        if (!text.includes('#EXTM3U')) return false;
-
-        // Also verify lowest/first variant playlist works directly without custom proxy headers
-        const lines = text.split(/\r?\n/);
-        const variants = [];
-        for (let i = 0; i < lines.length; i++) {
-          if (lines[i].startsWith('#EXT-X-STREAM-INF')) {
-            const nxt = (lines[i + 1] || '').trim();
-            if (nxt && !nxt.startsWith('#')) {
-              const bwMatch = lines[i].match(/BANDWIDTH=(\d+)/i);
-              variants.push({
-                bw: bwMatch ? parseInt(bwMatch[1], 10) : 9999999,
-                url: new URL(nxt, directUrl).href
-              });
-            }
-          }
-        }
-        if (variants.length > 0) {
-          variants.sort((a, b) => a.bw - b.bw);
-          const vRes = await fetch(variants[0].url, {
-            method: 'GET',
-            credentials: 'omit',
-            signal: ctrl.signal
-          });
-          if (!vRes.ok) return false;
-          const vText = await vRes.text();
-          if (!vText.includes('#EXTM3U')) return false;
-        }
-        return true;
-      } catch {
-        return false;
-      } finally {
-        clearTimeout(timer);
-      }
-    })();
-
-    directCorsHostCache.set(origin, p);
-    const ok = await p;
-    directCorsHostCache.set(origin, ok);
-    return ok;
-  }
 
   function prewarmMovieStream(movie) {
     if (!movie) return;
@@ -863,41 +796,45 @@
     if (!key || prewarmedStreamKeys.has(key)) return;
     prewarmedStreamKeys.add(key);
     resolveMovieStreams(movie)
-      .then(async (res) => {
+      .then((res) => {
         const srv = res?.servers?.[0];
-        if (!srv) return;
-        const directOkPromise = srv.direct_m3u8
-          ? probeDirectCorsUrl(srv.direct_m3u8, 3500).catch(() => false)
-          : Promise.resolve(false);
-        const firstProxy = srv.proxy_m3u8;
-        if (firstProxy) {
-          fetch(`${API_BASE}${firstProxy}`, { priority: 'low' })
-            .then((r) => (r.ok ? r.text() : ''))
-            .then((m3u8Text) => {
-              if (!m3u8Text || !m3u8Text.includes('#EXTM3U')) return;
-              // Soft-warm lowest bitrate variant playlist so Watch Movie skips 2nd-round playlist wait
-              const lines = m3u8Text.split(/\r?\n/);
-              const variants = [];
-              for (let i = 0; i < lines.length; i++) {
-                if (lines[i].startsWith('#EXT-X-STREAM-INF')) {
-                  const nxt = (lines[i + 1] || '').trim();
-                  if (nxt && !nxt.startsWith('#')) {
-                    const bwMatch = lines[i].match(/BANDWIDTH=(\d+)/i);
-                    variants.push({
-                      bw: bwMatch ? parseInt(bwMatch[1], 10) : 9999999,
-                      url: nxt.startsWith('/') ? `${API_BASE}${nxt}` : nxt
-                    });
-                  }
+        if (!srv || !srv.proxy_m3u8) return;
+        fetch(`${API_BASE}${srv.proxy_m3u8}`, { priority: 'low' })
+          .then((r) => (r.ok ? r.text() : ''))
+          .then((m3u8Text) => {
+            if (!m3u8Text || !m3u8Text.includes('#EXTM3U')) return;
+            // Soft-warm lowest bitrate video variant + default audio playlist so Watch Now starts rapidly
+            const lines = m3u8Text.split(/\r?\n/);
+            const variants = [];
+            let audioPath = '';
+            for (let i = 0; i < lines.length; i++) {
+              const line = lines[i];
+              if (line.startsWith('#EXT-X-MEDIA:') && /TYPE=AUDIO/i.test(line)) {
+                const uriM = line.match(/URI="([^"]+)"/i);
+                if (uriM && !audioPath) {
+                  audioPath = uriM[1].startsWith('/') ? `${API_BASE}${uriM[1]}` : uriM[1];
                 }
               }
-              if (variants.length > 0) {
-                variants.sort((a, b) => a.bw - b.bw);
-                fetch(variants[0].url, { priority: 'low' }).catch(() => {});
+              if (line.startsWith('#EXT-X-STREAM-INF')) {
+                const nxt = (lines[i + 1] || '').trim();
+                if (nxt && !nxt.startsWith('#')) {
+                  const bwMatch = line.match(/BANDWIDTH=(\d+)/i);
+                  variants.push({
+                    bw: bwMatch ? parseInt(bwMatch[1], 10) : 9999999,
+                    url: nxt.startsWith('/') ? `${API_BASE}${nxt}` : nxt
+                  });
+                }
               }
-            })
-            .catch(() => {});
-        }
-        await directOkPromise;
+            }
+            if (variants.length > 0) {
+              variants.sort((a, b) => a.bw - b.bw);
+              fetch(variants[0].url, { priority: 'low' }).catch(() => {});
+            }
+            if (audioPath) {
+              fetch(audioPath, { priority: 'low' }).catch(() => {});
+            }
+          })
+          .catch(() => {});
       })
       .catch(() => {});
   }
@@ -2453,6 +2390,10 @@
         this.updatePlayIcon(false);
         this.showControls(true);
       });
+      video.addEventListener('loadeddata', () => {
+        this.hasVideoFrame = true;
+        this.hideLoading();
+      });
       video.addEventListener('canplay', () => this.hideLoading());
       video.addEventListener('canplaythrough', () => this.hideLoading());
       video.addEventListener('progress', () => this.updateBufferBar());
@@ -3149,12 +3090,18 @@
           this.setupAudioMenu(null, video);
           this.startWatchdog();
           video.play().catch(() => {
+            this.hideLoading();
             this.updatePlayIcon(true);
             this.showControls(false);
           });
         };
 
         video.onerror = () => {
+          if (onFailover) {
+            const curPos = Number.isFinite(video.currentTime) ? video.currentTime : resumeTime;
+            onFailover(curPos);
+            return;
+          }
           this.showError('Playback error on HDHub4u stream.', onRetry || (() => this.playUrl(streamUrl)));
         };
         return;
@@ -3187,26 +3134,26 @@
           nudgeMaxRetry: 12,
           fragLoadPolicy: {
             default: {
-              maxTimeToFirstByteMs: 7000,
-              maxLoadTimeMs: 40000,
-              timeoutRetry: { maxNumRetry: 4, retryDelayMs: 150, maxRetryDelayMs: 1600 },
-              errorRetry: { maxNumRetry: 4, retryDelayMs: 150, maxRetryDelayMs: 1600 }
+              maxTimeToFirstByteMs: 9500,
+              maxLoadTimeMs: 45000,
+              timeoutRetry: { maxNumRetry: 2, retryDelayMs: 150, maxRetryDelayMs: 1000 },
+              errorRetry: { maxNumRetry: 2, retryDelayMs: 150, maxRetryDelayMs: 1000 }
             }
           },
           manifestLoadPolicy: {
             default: {
-              maxTimeToFirstByteMs: 8000,
-              maxLoadTimeMs: 16000,
-              timeoutRetry: { maxNumRetry: 3, retryDelayMs: 300, maxRetryDelayMs: 2000 },
-              errorRetry: { maxNumRetry: 3, retryDelayMs: 300, maxRetryDelayMs: 2000 }
+              maxTimeToFirstByteMs: 9500,
+              maxLoadTimeMs: 18000,
+              timeoutRetry: { maxNumRetry: 2, retryDelayMs: 250, maxRetryDelayMs: 1200 },
+              errorRetry: { maxNumRetry: 2, retryDelayMs: 250, maxRetryDelayMs: 1200 }
             }
           },
           playlistLoadPolicy: {
             default: {
-              maxTimeToFirstByteMs: 8000,
-              maxLoadTimeMs: 16000,
-              timeoutRetry: { maxNumRetry: 3, retryDelayMs: 300, maxRetryDelayMs: 2000 },
-              errorRetry: { maxNumRetry: 3, retryDelayMs: 300, maxRetryDelayMs: 2000 }
+              maxTimeToFirstByteMs: 9500,
+              maxLoadTimeMs: 18000,
+              timeoutRetry: { maxNumRetry: 2, retryDelayMs: 250, maxRetryDelayMs: 1200 },
+              errorRetry: { maxNumRetry: 2, retryDelayMs: 250, maxRetryDelayMs: 1200 }
             }
           }
         };
@@ -3237,6 +3184,7 @@
           this.setupAudioMenu(hls, video);
           this.startWatchdog();
           video.play().catch(() => {
+            this.hideLoading();
             this.updatePlayIcon(true);
             this.showControls(false);
           });
@@ -3312,7 +3260,8 @@
             return;
           }
 
-          if (recovered < 2 && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          const maxNetRecoveries = onFailover ? 1 : 2;
+          if (recovered < maxNetRecoveries && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             recovered++;
             if (hls.autoLevelEnabled && hls.currentLevel > 0) {
               hls.nextAutoLevel = 0;
@@ -3338,6 +3287,7 @@
             video.currentTime = resumeTime;
           }
           video.play().catch(() => {
+            this.hideLoading();
             this.updatePlayIcon(true);
             this.showControls(false);
           });
@@ -3350,9 +3300,10 @@
       }
     },
 
-    loadServerAt(idx, explicitResumeTime = null) {
-      const server = this.servers[idx];
+    async loadServerAt(idx, explicitResumeTime = null) {
+      let server = this.servers[idx];
       if (!server) return;
+      const loadToken = (this._loadToken = (this._loadToken || 0) + 1);
       this.currentServerIdx = idx;
       this.updateEpisodeNav();
 
@@ -3371,6 +3322,55 @@
         serverTag.textContent = this.isSeries && server.name
           ? `HDHub4u • ${server.name}`
           : 'HDHub4u Direct';
+      }
+
+      if (server.lazy_resolve && !server.direct_m3u8) {
+        this.cleanupMedia();
+        this.showLoading(`Resolving ${server.name || `Episode ${idx + 1}`}...`);
+        if (!this.currentMovie) {
+          this.showError('Movie metadata unavailable for this episode.');
+          return;
+        }
+        try {
+          const hydrated = await resolveMovieStreams(this.currentMovie, { epIdx: idx });
+          const modalEl = document.getElementById('player-modal');
+          if (loadToken !== this._loadToken || this.currentServerIdx !== idx || (modalEl && modalEl.hidden)) {
+            return;
+          }
+          if (Array.isArray(hydrated?.servers)) {
+            hydrated.servers.forEach((hSrv, hIdx) => {
+              if (hSrv && hSrv.direct_m3u8 && this.servers[hIdx] && !this.servers[hIdx].direct_m3u8) {
+                this.servers[hIdx] = hSrv;
+              }
+            });
+          }
+          const matched = (hydrated?.servers || []).find((s, sIdx) =>
+            (sIdx === idx || (server.name && s.name === server.name)) && s.direct_m3u8
+          );
+          if (matched) {
+            this.servers[idx] = matched;
+          }
+          server = this.servers[idx];
+        } catch (err) {
+          const modalEl = document.getElementById('player-modal');
+          if (loadToken !== this._loadToken || this.currentServerIdx !== idx || (modalEl && modalEl.hidden)) {
+            return;
+          }
+          this.showError(
+            `Could not load ${server.name || `Episode ${idx + 1}`}: ${err.message}`,
+            () => this.loadServerAt(idx, explicitResumeTime)
+          );
+          return;
+        }
+      }
+
+      if (!server || (!server.direct_m3u8 && !server.proxy_m3u8)) {
+        this.cleanupMedia();
+        this.showError(
+          `No playable stream found for ${server?.name || `Episode ${idx + 1}`}.`,
+          () => this.loadServerAt(idx, explicitResumeTime)
+        );
+        return;
       }
 
       let resumeTime = Number.isFinite(explicitResumeTime) ? explicitResumeTime : 0;
@@ -3419,76 +3419,44 @@
         this.showResumeChip(resumeTime);
       }
 
-      const expectedMovie = this.currentMovie;
-      const isHlsCandidate = directUrl && this.isHlsSource(directUrl, server.stream_type || '') && directUrl !== proxyUrl;
-      if (!isHlsCandidate) {
-        startProxyStream(resumeTime);
-        return;
-      }
-
-      // Soft-warm proxy manifest concurrently while checking Direct CORS so fallback costs zero extra wait
-      let directOrigin = '';
-      try { directOrigin = new URL(directUrl).origin; } catch {}
-      const cachedDirect = directOrigin ? directCorsHostCache.get(directOrigin) : undefined;
-      if (cachedDirect === true) {
+      // Direct progressive Range MP4/MKV streams (e.g., Pixeldrain CORS CDN) play directly without Vercel 4.5MB proxy cap
+      if (server.stream_type === 'mp4' && /pixeldrain\./i.test(directUrl)) {
         this.playUrl(directUrl, {
           badge: badgeLabel,
-          streamType: server.stream_type || '',
+          streamType: 'mp4',
           resumeTime,
-          fastFailover: true,
-          onFailover: (atPos) => {
-            directCorsHostCache.set(directOrigin, false);
-            startProxyStream(atPos);
-          },
+          onFailover: (atPos) => startProxyStream(atPos),
           onRetry: retryFn
         });
         return;
       }
-      if (cachedDirect === false) {
-        startProxyStream(resumeTime);
-        return;
-      }
 
-      // First-time unknown origin: warm proxy + probe Direct CORS for <=1100ms in parallel
-      if (server.proxy_m3u8 && typeof fetch === 'function') {
-        fetch(proxyUrl, { priority: 'high' }).catch(() => {});
-      }
-      probeDirectCorsUrl(directUrl, 1100).then((directOk) => {
-        if (this.currentMovie !== expectedMovie || this.currentServerIdx !== idx || $('#player-modal')?.hidden) return;
-        if (directOk) {
-          this.playUrl(directUrl, {
-            badge: badgeLabel,
-            streamType: server.stream_type || '',
-            resumeTime,
-            fastFailover: true,
-            onFailover: (atPos) => {
-              if (directOrigin) directCorsHostCache.set(directOrigin, false);
-              startProxyStream(atPos);
-            },
-            onRetry: retryFn
-          });
-        } else {
-          startProxyStream(resumeTime);
-        }
-      });
+      // Start proxied HLS immediately with zero pre-probe delay so Watch Now connects without stalling
+      startProxyStream(resumeTime);
     }
   };
 
-  async function resolveMovieStreams(movie, { forceRefresh = false } = {}) {
+  async function resolveMovieStreams(movie, { forceRefresh = false, epIdx = null } = {}) {
     const slug = movie.slug || movie.id;
     const title = movie.title || '';
-    const cacheKey = `streams_${normalizeMovieKey(slug || title)}`;
+    const hasEp = typeof epIdx === 'number' && Number.isInteger(epIdx) && epIdx >= 0;
+    const cacheKey = hasEp
+      ? `streams_${normalizeMovieKey(slug || title)}_ep${epIdx}`
+      : `streams_${normalizeMovieKey(slug || title)}`;
     if (forceRefresh) {
       responseCache.delete(cacheKey);
     }
 
     const data = await apiGet(
-      `/api/streams?url=${encodeURIComponent(slug)}&title=${encodeURIComponent(title)}`,
-      { timeout: 28000, cacheKey }
+      `/api/streams?url=${encodeURIComponent(slug)}&title=${encodeURIComponent(title)}${hasEp ? `&ep=${epIdx}` : ''}`,
+      { timeout: 16000, cacheKey }
     );
 
     const rawServers = Array.isArray(data?.servers) ? data.servers : [];
-    const valid = rawServers.filter((s) => s.direct_m3u8 && !s.direct_m3u8.includes('/api/downloads/stream'));
+    const valid = rawServers.filter((s) =>
+      (s.direct_m3u8 && !s.direct_m3u8.includes('/api/downloads/stream'))
+      || (s.lazy_resolve && s.embed_url)
+    );
 
     if (valid.length === 0 && data?.primary_m3u8 && !data.primary_m3u8.includes('/api/downloads/stream')) {
       valid.push({
@@ -3498,11 +3466,11 @@
         backup_proxy_m3u8: data.backup_proxy_m3u8 || '',
         referer: data.primary_referer || ''
       });
-    } else if (valid.length > 0 && data?.backup_proxy_m3u8 && !valid[0].backup_proxy_m3u8) {
+    } else if (valid.length > 0 && valid[0].direct_m3u8 && data?.backup_proxy_m3u8 && !valid[0].backup_proxy_m3u8) {
       valid[0].backup_proxy_m3u8 = data.backup_proxy_m3u8;
     }
 
-    if (valid.length === 0) {
+    if (!valid.some((s) => s.direct_m3u8)) {
       responseCache.delete(cacheKey);
     }
 
@@ -3515,6 +3483,7 @@
 
   async function playFromScraper(movie, preferredIdx = null, { forceRefresh = false } = {}) {
     if (!movie) return;
+    const playReqId = (playFromScraper._reqId = (playFromScraper._reqId || 0) + 1);
     Player.currentMovie = movie;
     Player.servers = [];
     Player.currentServerIdx = 0;
@@ -3534,7 +3503,21 @@
     Player.showLoading(`Connecting to HDHub4u server for "${movie.title}"...`);
 
     try {
-      const resolved = await resolveMovieStreams(movie, { forceRefresh });
+      let hintedEpIdx = null;
+      if (typeof preferredIdx === 'number' && !Number.isNaN(preferredIdx) && preferredIdx >= 0) {
+        hintedEpIdx = Math.floor(preferredIdx);
+      } else if (movie.media_type === 'tv') {
+        const latestSaved = PlaybackProgress.getLatestForTitle(movie);
+        if (latestSaved && typeof latestSaved.epIdx === 'number' && latestSaved.epIdx >= 0) {
+          hintedEpIdx = latestSaved.epIdx;
+        }
+      }
+
+      const resolved = await resolveMovieStreams(movie, { forceRefresh, epIdx: hintedEpIdx });
+      const modalEl = document.getElementById('player-modal');
+      if (playReqId !== playFromScraper._reqId || (modalEl && modalEl.hidden)) {
+        return;
+      }
       if (!resolved.servers.length) {
         const msg = 'No direct playable stream is currently available on HDHub4u for this title.';
         Player.showError(msg, () => playFromScraper(movie, preferredIdx, { forceRefresh: true }));
@@ -3559,6 +3542,10 @@
 
       Player.loadServerAt(startIdx, null);
     } catch (err) {
+      const modalEl = document.getElementById('player-modal');
+      if (playReqId !== playFromScraper._reqId || (modalEl && modalEl.hidden)) {
+        return;
+      }
       Player.showError(
         `Could not connect to HDHub4u: ${err.message}`,
         () => playFromScraper(movie, preferredIdx, { forceRefresh: true })
@@ -4474,6 +4461,7 @@
 
       // Authorized HLS streams from scraper
       for (const srv of resolved.servers) {
+        if (!srv?.direct_m3u8) continue;
         const proxyUrl = srv.proxy_m3u8
           ? `${API_BASE}${srv.proxy_m3u8}`
           : `${API_BASE}/api/proxy?url=${encodeURIComponent(srv.direct_m3u8)}`;

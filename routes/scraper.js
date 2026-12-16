@@ -378,18 +378,22 @@ router.all(['/streams', '/scraper/streams'], async (req, res) => {
   try {
     const urlParam = req.query.url || req.query.slug || req.query.id || (req.body && (req.body.url || req.body.slug || req.body.id)) || '';
     const titleParam = req.query.title || (req.body && req.body.title) || '';
+    const epRaw = req.query.ep ?? (req.body && req.body.ep);
+    const epIdx = epRaw !== undefined && epRaw !== '' && !Number.isNaN(Number(epRaw))
+      ? parseInt(String(epRaw), 10)
+      : null;
     if (!urlParam && !titleParam) {
       return res.status(400).json({ status: 'error', message: "Missing 'url' or 'title' parameter" });
     }
 
     // 1. Primary: Resolve live stream strictly from HDHub4u Scraper
-    let streams = await scraper.getStreams(urlParam, titleParam);
+    let streams = await scraper.getStreams(urlParam, titleParam, { epIdx });
 
     // 2. If initial slug didn't yield direct streams, retry resolving via HDHub4u search for clean title
     if ((!streams || !streams.primary_m3u8) && titleParam && !String(urlParam).startsWith('search:')) {
       const cleanTitle = titleParam.split('(')[0].split('[')[0].split(':')[0].trim();
       if (cleanTitle) {
-        const altStreams = await scraper.getStreams(`search:${cleanTitle}`, cleanTitle);
+        const altStreams = await scraper.getStreams(`search:${cleanTitle}`, cleanTitle, { epIdx });
         if (altStreams && altStreams.primary_m3u8) {
           streams = altStreams;
         }
@@ -559,7 +563,7 @@ router.get('/proxy', async (req, res) => {
     activeFetchCtrl = ctrl;
     let headerTimedOut = false;
     let bodyStallTimer = null;
-    const hdrTimeoutMs = timeoutOverrideMs || (isPlaylistUrl ? 7500 : 5800);
+    const hdrTimeoutMs = timeoutOverrideMs || (isPlaylistUrl ? 4800 : 4200);
     const hdrTimer = setTimeout(() => {
       headerTimedOut = true;
       try { ctrl.abort(); } catch { }
@@ -603,7 +607,7 @@ router.get('/proxy', async (req, res) => {
       // Avoid buffering massive files via sniff/reader if upstream turned out to be >12MB progressive media
       if (isProgressive && !shouldSniff) {
         try { await upRes.body?.cancel(); } catch { }
-        return { handled: false, tlsError: false };
+        return { handled: false, tlsError: false, progressive: true };
       }
 
       const cleanHdrs = sanitizeUpstreamHeaders(upstreamHdrs);
@@ -800,15 +804,21 @@ router.get('/proxy', async (req, res) => {
     if (clientClosed || res.headersSent) return;
 
     const looksProgressive = /\.(mp4|mkv|webm|mov)(\?|$)/i.test(currentTarget) ||
-      /action=watch|multidownload/i.test(currentTarget);
+      /action=watch|multidownload|pixeldrain\.(?:dev|com|net)\/api\/file\//i.test(currentTarget);
 
     if (retryCount === 0 && redirectCount === 0 && !looksProgressive && typeof fetch === 'function') {
       tryFetchProxy(currentTarget).then(async (r0) => {
         if (r0.handled || clientClosed || res.headersSent) return;
-        // If failure was non-TLS (e.g. cold TTFB spike or transient 5xx), retry once with fetch() before node https fallback
-        if (!r0.tlsError) {
-          const r1 = await tryFetchProxy(currentTarget, 6500);
+        if (!r0.tlsError && !r0.progressive) {
+          // Single tight fetch retry stays strictly inside Vercel 10s serverless deadline (4.2s + 3.8s = 8.0s)
+          const r1 = await tryFetchProxy(currentTarget, 3800);
           if (r1.handled || clientClosed || res.headersSent) return;
+          if (!r1.tlsError && !r1.progressive) {
+            if (!res.headersSent) {
+              res.status(504).json({ error: 'Upstream stream gateway timeout' });
+            }
+            return;
+          }
         }
         attemptProxy(useIpv4Only, 1, currentTarget, redirectCount);
       });
