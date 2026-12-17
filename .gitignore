@@ -20,3 +20,15 @@ public/uploads/videos/*
 # OS & editor files
 .DS_Store
 Thumbs.db
+
+# Android build artifacts & signing secrets
+android-app/.gradle/
+android-app/local.properties
+android-app/**/build/
+android-app/keystore/
+android-app/keystore.properties
+android-app/release/
+*.jks
+*.keystore
+*.iml
+android-app/.idea/

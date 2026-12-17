@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!-- Subtle dark gold halo behind icon inside Android 12+ Splash circle mask -->
+    <path
+        android:pathData="M144,58a86,86 0 1,1 0,172a86,86 0 1,1 0,-172"
+        android:fillColor="#1A1405"
+        android:strokeWidth="2.5"
+        android:strokeColor="#66FACC15" />
+    <group
+        android:translateX="82"
+        android:translateY="86"
+        android:scaleX="2.9"
+        android:scaleY="2.9">
+        <path android:pathData="M9,7.5C9,5.3 11.4,4 13.3,5.1L32.8,17.6C34.5,18.7 34.5,21.3 32.8,22.4L13.3,34.9C11.4,36 9,34.7 9,32.5V7.5Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="8"
+                    android:startY="4"
+                    android:endX="36"
+                    android:endY="36">
+                    <item android:offset="0" android:color="#FFE042" />
+                    <item android:offset="1" android:color="#F59E0B" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M12,2.2C25.5,2.5 39.5,10.5 39.5,20C39.5,29.5 25.5,37.5 12,37.8C23.5,35.2 35.8,28.4 35.8,20C35.8,11.6 23.5,4.8 12,2.2Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="12"
+                    android:startY="2"
+                    android:endX="39"
+                    android:endY="37">
+                    <item android:offset="0" android:color="#FACC15" />
+                    <item android:offset="1" android:color="#E11D48" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

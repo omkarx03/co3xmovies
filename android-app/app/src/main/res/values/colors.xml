@@ -1,0 +1,8 @@
+<resources>
+    <color name="co3x_bg_black">#070709</color>
+    <color name="co3x_bg_surface">#131007</color>
+    <color name="co3x_gold">#FACC15</color>
+    <color name="co3x_gold_deep">#F59E0B</color>
+    <color name="co3x_red">#E11D48</color>
+    <color name="co3x_white">#FAFAFA</color>
+</resources>

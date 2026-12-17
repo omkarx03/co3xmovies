@@ -1,0 +1,333 @@
+package com.co3xmovies.app.data.api
+
+import android.content.Context
+import com.co3xmovies.app.BuildConfig
+import com.co3xmovies.app.data.model.CatalogResponse
+import com.co3xmovies.app.data.model.DetailsResponse
+import com.co3xmovies.app.data.model.MovieDetails
+import com.co3xmovies.app.data.model.MovieItem
+import com.co3xmovies.app.data.model.PingResponse
+import com.co3xmovies.app.data.model.PosterResponse
+import com.co3xmovies.app.data.model.StreamServer
+import com.co3xmovies.app.data.model.StreamsResponse
+import com.google.gson.Gson
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
+import okhttp3.Cache
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+class Co3xApiClient(context: Context) {
+
+    val baseUrl: String = BuildConfig.API_BASE_URL.trimEnd('/')
+    private val gson = Gson()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val apiCacheDir = File(context.cacheDir, "co3x_http_cache")
+
+    val apiHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .cache(Cache(apiCacheDir, 32L * 1024L * 1024L))
+        .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(28, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    val mediaHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private data class CachedEntry<T>(val data: T, val ts: Long)
+    private val memCache = ConcurrentHashMap<String, CachedEntry<Any>>()
+    private val inflight = ConcurrentHashMap<String, CompletableDeferred<Any?>>()
+    private val posterCache = ConcurrentHashMap<String, PosterResponse>()
+
+    private val ttlMs = 120_000L
+
+    private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T : Any> getCached(
+        cacheKey: String?,
+        forceRefresh: Boolean = false,
+        loader: suspend () -> T?
+    ): T? {
+        if (!forceRefresh && cacheKey != null) {
+            val cached = memCache[cacheKey]
+            if (cached != null && (System.currentTimeMillis() - cached.ts) < ttlMs) {
+                return cached.data as? T
+            }
+            memCache.remove(cacheKey)
+            inflight[cacheKey]?.let { existing ->
+                return existing.await() as? T
+            }
+        }
+
+        val deferred = CompletableDeferred<Any?>()
+        if (cacheKey != null && !forceRefresh) {
+            val raced = inflight.putIfAbsent(cacheKey, deferred)
+            if (raced != null) {
+                return raced.await() as? T
+            }
+        }
+
+        return try {
+            val result = withContext(Dispatchers.IO) { loader() }
+            if (cacheKey != null && result != null) {
+                memCache[cacheKey] = CachedEntry(result, System.currentTimeMillis())
+            }
+            deferred.complete(result)
+            result
+        } catch (t: Throwable) {
+            deferred.complete(null)
+            throw t
+        } finally {
+            if (cacheKey != null) {
+                inflight.remove(cacheKey, deferred)
+            }
+        }
+    }
+
+    private fun fetchJsonString(path: String): String? {
+        val req = Request.Builder()
+            .url("$baseUrl$path")
+            .header("Accept", "application/json")
+            .build()
+        apiHttpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return null
+            return res.body?.string()
+        }
+    }
+
+    suspend fun ping(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val raw = fetchJsonString("/api/ping") ?: return@withContext false
+            val res = gson.fromJson(raw, PingResponse::class.java)
+            res?.status == "success"
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    suspend fun getFeatured(limit: Int = 24): List<MovieItem> {
+        return getCached("featured_$limit") {
+            val raw = fetchJsonString("/api/featured?limit=$limit") ?: return@getCached emptyList()
+            gson.fromJson(raw, CatalogResponse::class.java)?.results?.dedupeClean().orEmpty()
+        }.orEmpty()
+    }
+
+    suspend fun getTrending(limit: Int = 24): List<MovieItem> {
+        return getCached("trending_$limit") {
+            val raw = fetchJsonString("/api/trending?limit=$limit") ?: return@getCached emptyList()
+            gson.fromJson(raw, CatalogResponse::class.java)?.results?.dedupeClean().orEmpty()
+        }.orEmpty()
+    }
+
+    suspend fun getCategory(cat: String, page: Int = 1): List<MovieItem> {
+        return getCached("cat_${cat}_$page") {
+            val path = when (cat) {
+                "featured" -> "/api/featured?limit=40"
+                "trending" -> "/api/trending?limit=30"
+                else -> "/api/category?cat=${enc(cat)}&page=$page"
+            }
+            val raw = fetchJsonString(path) ?: return@getCached emptyList()
+            gson.fromJson(raw, CatalogResponse::class.java)?.results?.dedupeClean().orEmpty()
+        }.orEmpty()
+    }
+
+    suspend fun search(query: String, page: Int = 1): List<MovieItem> {
+        val clean = query.trim()
+        if (clean.isBlank()) return emptyList()
+        return getCached("search_${clean.lowercase()}_$page") {
+            val raw = fetchJsonString("/api/search?q=${enc(clean)}&page=$page") ?: return@getCached emptyList()
+            val list = gson.fromJson(raw, CatalogResponse::class.java)?.results.orEmpty()
+            val rawTokens = clean.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
+            val filteredTokens = rawTokens.filterNot {
+                Regex("^(4k|2160p|ds4k|uhd|hd|movie|movies)$").matches(it)
+            }.ifEmpty { rawTokens }
+
+            list.filter { item ->
+                if (!item.isDatabase) return@filter true
+                val hay = "${item.title} ${item.fullTitle} ${item.caption} ${item.slug}".lowercase()
+                if (filteredTokens.isEmpty()) hay.contains(clean.lowercase())
+                else filteredTokens.any { hay.contains(it) }
+            }.dedupeClean()
+        }.orEmpty()
+    }
+
+    suspend fun getDetails(slugOrUrl: String, title: String = ""): MovieDetails? {
+        val key = "details_${slugOrUrl.lowercase().trim()}"
+        return getCached(key) {
+            val raw = fetchJsonString("/api/details?url=${enc(slugOrUrl)}&title=${enc(title)}") ?: return@getCached null
+            val parsed = gson.fromJson(raw, DetailsResponse::class.java)
+            parsed?.details ?: parsed?.data
+        }
+    }
+
+    suspend fun getStreams(
+        slugOrUrl: String,
+        title: String = "",
+        epIdx: Int? = null,
+        forceRefresh: Boolean = false
+    ): StreamsResponse? {
+        val key = "streams_${slugOrUrl.ifBlank { title }.lowercase()}${if (epIdx != null && epIdx >= 0) "_ep$epIdx" else ""}"
+        return getCached(key, forceRefresh = forceRefresh) {
+            val epPart = if (epIdx != null && epIdx >= 0) "&ep=$epIdx" else ""
+            val raw = fetchJsonString("/api/streams?url=${enc(slugOrUrl)}&title=${enc(title)}$epPart")
+                ?: return@getCached null
+            val parsed = gson.fromJson(raw, StreamsResponse::class.java) ?: return@getCached null
+            val filteredServers = parsed.servers.filter { srv ->
+                (srv.directM3u8.isNotBlank() && !srv.directM3u8.contains("/api/downloads/stream")) ||
+                    (srv.lazyResolve && srv.embedUrl.isNotBlank())
+            }.toMutableList()
+
+            if (filteredServers.isEmpty() && parsed.primaryM3u8.isNotBlank()) {
+                filteredServers.add(
+                    StreamServer(
+                        name = "HDHub4u Server",
+                        directM3u8 = parsed.primaryM3u8,
+                        proxyM3u8 = parsed.primaryProxyM3u8.ifBlank {
+                            "/api/proxy?url=${enc(parsed.primaryM3u8)}${
+                                if (parsed.primaryReferer.isNotBlank()) "&ref=${enc(parsed.primaryReferer)}" else ""
+                            }"
+                        },
+                        backupProxyM3u8 = parsed.backupProxyM3u8,
+                        referer = parsed.primaryReferer
+                    )
+                )
+            } else if (filteredServers.isNotEmpty() && filteredServers[0].directM3u8.isNotBlank() &&
+                parsed.backupProxyM3u8.isNotBlank() && filteredServers[0].backupProxyM3u8.isBlank()
+            ) {
+                filteredServers[0] = filteredServers[0].copy(backupProxyM3u8 = parsed.backupProxyM3u8)
+            }
+
+            parsed.copy(servers = filteredServers)
+        }
+    }
+
+    suspend fun resolvePosterFallback(movie: MovieItem): PosterResponse? {
+        val key = movie.normalizedKey()
+        posterCache[key]?.let { return it }
+        return withContext(Dispatchers.IO) {
+            try {
+                val sb = StringBuilder("/api/poster?")
+                sb.append("title=").append(enc(movie.title))
+                movie.year?.let { sb.append("&year=").append(it) }
+                if (movie.mediaType.isNotBlank()) sb.append("&type=").append(enc(movie.mediaType))
+                val s = movie.effectiveSlug()
+                if (s.isNotBlank() && !s.startsWith("search:")) sb.append("&url=").append(enc(s))
+                val raw = fetchJsonString(sb.toString()) ?: return@withContext null
+                val parsed = gson.fromJson(raw, PosterResponse::class.java)
+                if (parsed != null) posterCache[key] = parsed
+                parsed
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
+    fun resolvePlayableUrl(server: StreamServer): String {
+        val direct = server.directM3u8
+        if (server.streamType.equals("mp4", ignoreCase = true) && direct.contains("pixeldrain.", ignoreCase = true)) {
+            return direct
+        }
+        val proxy = server.proxyM3u8
+        if (proxy.startsWith("http://") || proxy.startsWith("https://")) return proxy
+        if (proxy.startsWith("/")) return "$baseUrl$proxy"
+        if (direct.isNotBlank()) {
+            val refPart = if (server.referer.isNotBlank()) "&ref=${enc(server.referer)}" else ""
+            return "$baseUrl/api/proxy?url=${enc(direct)}$refPart"
+        }
+        return ""
+    }
+
+    fun toAbsProxyUrl(relOrAbs: String): String {
+        if (relOrAbs.isBlank()) return ""
+        return if (relOrAbs.startsWith("http")) relOrAbs else "$baseUrl${if (relOrAbs.startsWith("/")) "" else "/"}$relOrAbs"
+    }
+
+    fun prewarmStreamsAsync(movie: MovieItem) {
+        val slug = movie.effectiveSlug()
+        if (slug.isBlank()) return
+        scope.async {
+            try {
+                getStreams(slug, movie.title)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    companion object {
+        private val BLOCKED_IMAGE_PATTERN = Regex(
+            "(wp-content/themes/|/assets/nav-|hdhub4ulogo|joinwhatsapp|join-?tg|telegram|whatsapp|download\\.gif|emoji|sharethis|histats|favicon|avatar|placeholder|loading\\.gif)",
+            RegexOption.IGNORE_CASE
+        )
+        private val BAD_FILENAME_PATTERN = Regex(
+            "(?:^|/)(?:logo|icon|button|banner|badge|spacer|nav-[^/]*)[^/]*\\.(?:png|jpg|jpeg|gif|webp|svg)(?:[?#]|$)",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun sanitizePosterUrl(raw: String?): String {
+            var s = raw?.trim().orEmpty()
+            if (s.isBlank() || s.startsWith("data:image/", ignoreCase = true)) return ""
+            if (BLOCKED_IMAGE_PATTERN.containsMatchIn(s) || BAD_FILENAME_PATTERN.containsMatchIn(s)) return ""
+            if (Regex("vlcsnap|\\.th\\.(?:jpg|jpeg|png|webp)(?:[?#]|$)|[-_]frame\\d+", RegexOption.IGNORE_CASE).containsMatchIn(s)) {
+                return ""
+            }
+            if (s.startsWith("//")) s = "https:$s"
+            s = s.replace(
+                Regex("^https?://(?:www\\.|media\\.)?themoviedb\\.org/t/p/[^/]+/(.*)$", RegexOption.IGNORE_CASE),
+                "https://image.tmdb.org/t/p/w500/$1"
+            )
+            s = s.replace(
+                Regex("^http://image\\.tmdb\\.org/t/p/(.*)$", RegexOption.IGNORE_CASE),
+                "https://image.tmdb.org/t/p/$1"
+            )
+            s = s.replace(
+                Regex("^https://image\\.tmdb\\.org/t/p/(?:w92|w154|w185|w188_and_h282_face|w200|w220|w300|w342)/(.*)$", RegexOption.IGNORE_CASE),
+                "https://image.tmdb.org/t/p/w500/$1"
+            )
+            return s
+        }
+
+        fun toBackdropUrl(raw: String?): String {
+            val clean = sanitizePosterUrl(raw)
+            if (clean.isBlank()) return ""
+            if (clean.contains("image.tmdb.org/t/p/", ignoreCase = true)) {
+                return clean.replace(Regex("/t/p/[^/]+/", RegexOption.IGNORE_CASE), "/t/p/w780/")
+            }
+            if (clean.contains("m.media-amazon.com/images/", ignoreCase = true)) {
+                return clean.replace(Regex("\\._V1_[^.]*\\.jpg$", RegexOption.IGNORE_CASE), "._V1_SX1000.jpg")
+            }
+            return clean
+        }
+
+        private fun List<MovieItem>.dedupeClean(): List<MovieItem> {
+            val seen = HashSet<String>()
+            val out = ArrayList<MovieItem>(size)
+            for (item in this) {
+                if (item.title.isBlank() || item.effectiveSlug().isBlank()) continue
+                val key = item.normalizedKey()
+                if (seen.add(key)) {
+                    val cleanPoster = sanitizePosterUrl(item.poster.ifBlank { item.image })
+                    val cleanBackdrop = toBackdropUrl(item.backdrop.ifBlank { cleanPoster })
+                    out.add(item.copy(poster = cleanPoster, backdrop = cleanBackdrop))
+                }
+            }
+            return out
+        }
+    }
+}

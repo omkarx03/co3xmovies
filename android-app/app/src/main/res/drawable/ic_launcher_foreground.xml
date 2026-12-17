@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Play icon matching CO3XMOVIES brand SVG, centered inside 66dp adaptive safe zone -->
+    <group
+        android:translateX="28"
+        android:translateY="29"
+        android:scaleX="1.25"
+        android:scaleY="1.25">
+        <path android:pathData="M9,7.5C9,5.3 11.4,4 13.3,5.1L32.8,17.6C34.5,18.7 34.5,21.3 32.8,22.4L13.3,34.9C11.4,36 9,34.7 9,32.5V7.5Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="8"
+                    android:startY="4"
+                    android:endX="36"
+                    android:endY="36">
+                    <item android:offset="0" android:color="#FFE042" />
+                    <item android:offset="1" android:color="#F59E0B" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:pathData="M12,2.2C25.5,2.5 39.5,10.5 39.5,20C39.5,29.5 25.5,37.5 12,37.8C23.5,35.2 35.8,28.4 35.8,20C35.8,11.6 23.5,4.8 12,2.2Z">
+            <aapt:attr name="android:fillColor">
+                <gradient
+                    android:type="linear"
+                    android:startX="12"
+                    android:startY="2"
+                    android:endX="39"
+                    android:endY="37">
+                    <item android:offset="0" android:color="#FACC15" />
+                    <item android:offset="1" android:color="#E11D48" />
+                </gradient>
+            </aapt:attr>
+        </path>
+    </group>
+</vector>

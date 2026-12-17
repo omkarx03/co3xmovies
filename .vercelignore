@@ -9,3 +9,4 @@ public/uploads/banners/*.gif
 public/uploads/posters/*.gif
 public/uploads/videos/*.mp4
 tests/
+android-app/
