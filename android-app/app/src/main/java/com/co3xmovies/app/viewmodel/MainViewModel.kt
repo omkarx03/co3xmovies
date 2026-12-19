@@ -11,8 +11,10 @@ import com.co3xmovies.app.data.model.LocalDownloadItem
 import com.co3xmovies.app.data.model.MovieDetails
 import com.co3xmovies.app.data.model.MovieItem
 import com.co3xmovies.app.data.model.StreamServer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -93,6 +95,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isServerOnline = MutableStateFlow<Boolean?>(null)
     val isServerOnline: StateFlow<Boolean?> = _isServerOnline.asStateFlow()
 
+    private val _serverBaseUrl = MutableStateFlow(apiClient.baseUrl)
+    val serverBaseUrl: StateFlow<String> = _serverBaseUrl.asStateFlow()
+
     private val _homeState = MutableStateFlow(HomeUiState())
     val homeState: StateFlow<HomeUiState> = _homeState.asStateFlow()
 
@@ -130,6 +135,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showToast(msg: String) {
         _toastMessage.value = msg
+    }
+
+    fun updateServerBaseUrl(newUrl: String) {
+        val updated = apiClient.updateBaseUrl(newUrl)
+        _serverBaseUrl.value = updated
+        _isServerOnline.value = null
+        _moviesState.value = CatalogUiState(category = _moviesState.value.category)
+        _seriesState.value = CatalogUiState(category = _seriesState.value.category)
+        _detailsState.value = null
+        checkServerPing()
+        loadHome()
+        if (_selectedTab.value == MainTab.MOVIES) {
+            loadMoviesCategory(_moviesState.value.category)
+        } else if (_selectedTab.value == MainTab.SERIES) {
+            loadSeriesCategory(_seriesState.value.category)
+        }
+        showToast("Server set to $updated")
     }
 
     private fun checkServerPing() {
@@ -181,31 +203,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _homeState.update { it.copy(isLoading = true, error = null) }
             try {
-                val featDef = async { apiClient.getFeatured(24) }
-                val trendDef = async { apiClient.getTrending(24) }
-                val latestDef = async { apiClient.getCategory("all", 1) }
-                val popDef = async { apiClient.getCategory("top_rated", 1) }
-                val recDef = async { apiClient.getCategory("hollywood", 1) }
-                val worldDef = async { apiClient.getCategory(_homeState.value.selectedWorldCat, 1) }
+                val bundle = coroutineScope {
+                    val featDef = async { apiClient.getFeatured(24) }
+                    val trendDef = async { apiClient.getTrending(24) }
+                    val latestDef = async { apiClient.getCategory("all", 1) }
+                    val popDef = async { apiClient.getCategory("top_rated", 1) }
+                    val recDef = async { apiClient.getCategory("hollywood", 1) }
+                    val worldDef = async { apiClient.getCategory(_homeState.value.selectedWorldCat, 1) }
 
-                val featured = featDef.await()
-                val trending = trendDef.await()
+                    val featured = featDef.await()
+                    val trending = trendDef.await()
+                    val latest = latestDef.await()
+                    val popular = popDef.await()
+                    val recommended = recDef.await()
+                    val worldwide = worldDef.await()
+                    listOf(featured, trending, latest, popular, recommended, worldwide)
+                }
+
+                val featured = bundle[0]
+                val trending = bundle[1]
+                val latest = bundle[2]
+                val popular = bundle[3]
+                val recommended = bundle[4]
+                val worldwide = bundle[5]
                 val hero = (featured + trending).distinctBy { it.normalizedKey() }.take(5)
+                val allEmpty = featured.isEmpty() && trending.isEmpty() && latest.isEmpty()
 
+                _isServerOnline.value = !allEmpty || apiClient.ping()
                 _homeState.update {
                     it.copy(
                         isLoading = false,
+                        error = if (allEmpty) "No movies returned from ${apiClient.baseUrl}. Check PC server & Wi-Fi." else null,
                         heroItems = hero,
                         featured = featured,
                         trending = trending,
-                        latest = latestDef.await(),
-                        popular = popDef.await(),
-                        recommended = recDef.await(),
-                        worldwide = worldDef.await()
+                        latest = latest,
+                        popular = popular,
+                        recommended = recommended,
+                        worldwide = worldwide
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Throwable) {
-                _homeState.update { it.copy(isLoading = false, error = e.message ?: "Unable to connect to server") }
+                _isServerOnline.value = false
+                _homeState.update {
+                    it.copy(
+                        isLoading = false,
+                        error = "Cannot reach ${apiClient.baseUrl} — make sure phone & PC are on same Wi-Fi (${e.message ?: "Connection failed"})"
+                    )
+                }
             }
         }
     }
@@ -458,11 +505,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         errorMessage = null
                     )
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Throwable) {
                 _playerState.update {
                     it?.copy(
                         isLoadingInitial = false,
-                        errorMessage = "Could not connect to server: ${e.message ?: "Timeout"}"
+                        errorMessage = "Could not connect to ${apiClient.baseUrl}: ${e.message ?: "Timeout"}"
                     )
                 }
             }

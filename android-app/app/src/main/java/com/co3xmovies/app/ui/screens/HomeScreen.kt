@@ -92,7 +92,8 @@ fun HomeScreen(
     onWatchNow: (MovieItem) -> Unit,
     onToggleWatchlist: (MovieItem) -> Unit,
     onSeeAllMovies: (String) -> Unit,
-    onSelectWorldCat: (String) -> Unit
+    onSelectWorldCat: (String) -> Unit,
+    onChangeServer: () -> Unit = {}
 ) {
     if (state.isLoading && state.featured.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -115,11 +116,19 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(state.error, color = Co3xTextMuted, fontSize = 13.sp)
                 Spacer(modifier = Modifier.height(16.dp))
-                Button(
-                    onClick = onRetry,
-                    colors = ButtonDefaults.buttonColors(containerColor = Co3xGold, contentColor = Co3xBlack)
-                ) {
-                    Text("Retry", fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = onRetry,
+                        colors = ButtonDefaults.buttonColors(containerColor = Co3xGold, contentColor = Co3xBlack)
+                    ) {
+                        Text("Retry", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = onChangeServer,
+                        border = BorderStroke(1.dp, Co3xBorderStrong)
+                    ) {
+                        Text("Server URL", color = Co3xTextPrimary, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }

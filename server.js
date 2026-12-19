@@ -46,7 +46,7 @@ app.use(express.static(path.join(__dirname, 'public'), {
   setHeaders(res, filePath) {
     if (filePath.endsWith('.apk')) {
       res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-      res.setHeader('Content-Disposition', 'attachment; filename="CO3XMOVIES-v1.0.0-release.apk"');
+      res.setHeader('Content-Disposition', `attachment; filename="${path.basename(filePath)}"`);
     }
   }
 }));
@@ -96,11 +96,24 @@ process.on('unhandledRejection', (reason) => {
 // Start server when run directly (Vercel imports Express `app` without binding a port)
 let server = null;
 if (!process.env.VERCEL && require.main === module) {
-  server = app.listen(PORT, () => {
+  const host = process.env.HOST || '0.0.0.0';
+  server = app.listen(PORT, host, () => {
+    const os = require('os');
+    const lanUrls = [];
+    for (const entries of Object.values(os.networkInterfaces())) {
+      for (const info of entries || []) {
+        if (info.family === 'IPv4' && !info.internal) {
+          lanUrls.push(`http://${info.address}:${PORT}`);
+        }
+      }
+    }
     console.log(`=======================================================`);
     console.log(`✨ CINESTREAM LUXE — Master Streaming Platform Active`);
     console.log(`🎬 Local URL:   http://localhost:${PORT}`);
     console.log(`🌐 Network:     http://127.0.0.1:${PORT}`);
+    if (lanUrls.length) {
+      console.log(`📱 Phone Wi-Fi: ${lanUrls.join(', ')}`);
+    }
     console.log(`👤 Admin:       admin@cinestream.com (Admin@123)`);
     console.log(`👥 Demo User:   user@cinestream.com (User@123)`);
     console.log(`=======================================================`);

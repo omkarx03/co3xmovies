@@ -76,7 +76,8 @@ import com.co3xmovies.app.ui.theme.Co3xTextSecondary
 @Composable
 fun Co3xBrandHeader(
     isServerOnline: Boolean?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onServerClick: () -> Unit = {}
 ) {
     Surface(
         color = Color(0xD90C0A05),
@@ -131,7 +132,10 @@ fun Co3xBrandHeader(
             Surface(
                 shape = RoundedCornerShape(999.dp),
                 color = Co3xSurfaceElevated,
-                border = BorderStroke(1.dp, Co3xBorderSubtle)
+                border = BorderStroke(1.dp, Co3xBorderSubtle),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable { onServerClick() }
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),

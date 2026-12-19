@@ -88,6 +88,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -280,7 +281,8 @@ fun PlayerOverlay(
                 if (onSwitchToBackup()) {
                     seekToast = "Switching to fast backup mirror..."
                 } else {
-                    playbackError = "Playback failed (${error.errorCodeName}). Tap Retry."
+                    val causeMsg = error.cause?.message?.take(70)?.let { ": $it" }.orEmpty()
+                    playbackError = "Playback failed (${error.errorCodeName}$causeMsg). Tap Retry."
                     isBuffering = false
                 }
             }
@@ -298,7 +300,19 @@ fun PlayerOverlay(
         if (state.playableUrl.isNotBlank()) {
             playbackError = null
             isBuffering = true
-            exoPlayer.setMediaItem(MediaItem.fromUri(state.playableUrl))
+            val currentSrv = state.servers.getOrNull(state.activeIdx)
+            val isProgressiveMp4 = currentSrv?.streamType.equals("mp4", ignoreCase = true) ||
+                Regex("\\.(mp4|mkv|webm|mov)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(state.playableUrl)
+            val mediaBuilder = MediaItem.Builder().setUri(state.playableUrl)
+            if (!isProgressiveMp4 && (
+                    state.playableUrl.contains("/api/proxy", ignoreCase = true) ||
+                        currentSrv?.streamType.equals("hls", ignoreCase = true) ||
+                        state.playableUrl.contains(".m3u8", ignoreCase = true)
+                    )
+            ) {
+                mediaBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            exoPlayer.setMediaItem(mediaBuilder.build())
             exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
             exoPlayer.prepare()
             if (state.resumePositionMs > 4000L) {

@@ -22,13 +22,21 @@ import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class Co3xApiClient(context: Context) {
 
-    val baseUrl: String = BuildConfig.API_BASE_URL.trimEnd('/')
+    private val prefs = context.getSharedPreferences("co3x_prefs", Context.MODE_PRIVATE)
+
+    @Volatile
+    var baseUrl: String = normalizeBaseUrl(
+        prefs.getString("api_base_url", null) ?: BuildConfig.API_BASE_URL
+    )
+        private set
+
     private val gson = Gson()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -48,7 +56,44 @@ class Co3xApiClient(context: Context) {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
+        .addInterceptor { chain ->
+            val orig = chain.request()
+            val req = if (orig.header("User-Agent").isNullOrBlank()) {
+                orig.newBuilder()
+                    .header(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                    )
+                    .build()
+            } else {
+                orig
+            }
+            chain.proceed(req)
+        }
         .build()
+
+    fun defaultLanUrl(): String = normalizeBaseUrl(BuildConfig.API_BASE_URL)
+
+    fun updateBaseUrl(rawUrl: String): String {
+        val clean = normalizeBaseUrl(rawUrl.ifBlank { BuildConfig.API_BASE_URL })
+        baseUrl = clean
+        prefs.edit().putString("api_base_url", clean).apply()
+        memCache.clear()
+        posterCache.clear()
+        try {
+            apiHttpClient.cache?.evictAll()
+        } catch (_: Throwable) {
+        }
+        return clean
+    }
+
+    private fun normalizeBaseUrl(raw: String): String {
+        var s = raw.trim().trimEnd('/')
+        if (!s.startsWith("http://", ignoreCase = true) && !s.startsWith("https://", ignoreCase = true)) {
+            s = "http://$s"
+        }
+        return s.trimEnd('/')
+    }
 
     private data class CachedEntry<T>(val data: T, val ts: Long)
     private val memCache = ConcurrentHashMap<String, CachedEntry<Any>>()
@@ -101,20 +146,27 @@ class Co3xApiClient(context: Context) {
         }
     }
 
-    private fun fetchJsonString(path: String): String? {
+    private fun fetchJsonString(path: String): String {
         val req = Request.Builder()
             .url("$baseUrl$path")
             .header("Accept", "application/json")
             .build()
         apiHttpClient.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return null
-            return res.body?.string()
+            val bodyStr = res.body?.string().orEmpty()
+            if (!res.isSuccessful) {
+                val hint = if (res.code == 402) " (Vercel billing/fair-use blocked)" else ""
+                throw IOException("HTTP ${res.code} from $baseUrl$hint")
+            }
+            if (bodyStr.isBlank()) {
+                throw IOException("Empty response from $baseUrl")
+            }
+            return bodyStr
         }
     }
 
     suspend fun ping(): Boolean = withContext(Dispatchers.IO) {
         try {
-            val raw = fetchJsonString("/api/ping") ?: return@withContext false
+            val raw = fetchJsonString("/api/ping")
             val res = gson.fromJson(raw, PingResponse::class.java)
             res?.status == "success"
         } catch (_: Throwable) {
@@ -124,14 +176,14 @@ class Co3xApiClient(context: Context) {
 
     suspend fun getFeatured(limit: Int = 24): List<MovieItem> {
         return getCached("featured_$limit") {
-            val raw = fetchJsonString("/api/featured?limit=$limit") ?: return@getCached emptyList()
+            val raw = fetchJsonString("/api/featured?limit=$limit")
             gson.fromJson(raw, CatalogResponse::class.java)?.results?.dedupeClean().orEmpty()
         }.orEmpty()
     }
 
     suspend fun getTrending(limit: Int = 24): List<MovieItem> {
         return getCached("trending_$limit") {
-            val raw = fetchJsonString("/api/trending?limit=$limit") ?: return@getCached emptyList()
+            val raw = fetchJsonString("/api/trending?limit=$limit")
             gson.fromJson(raw, CatalogResponse::class.java)?.results?.dedupeClean().orEmpty()
         }.orEmpty()
     }
@@ -143,7 +195,7 @@ class Co3xApiClient(context: Context) {
                 "trending" -> "/api/trending?limit=30"
                 else -> "/api/category?cat=${enc(cat)}&page=$page"
             }
-            val raw = fetchJsonString(path) ?: return@getCached emptyList()
+            val raw = fetchJsonString(path)
             gson.fromJson(raw, CatalogResponse::class.java)?.results?.dedupeClean().orEmpty()
         }.orEmpty()
     }
@@ -152,7 +204,7 @@ class Co3xApiClient(context: Context) {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
         return getCached("search_${clean.lowercase()}_$page") {
-            val raw = fetchJsonString("/api/search?q=${enc(clean)}&page=$page") ?: return@getCached emptyList()
+            val raw = fetchJsonString("/api/search?q=${enc(clean)}&page=$page")
             val list = gson.fromJson(raw, CatalogResponse::class.java)?.results.orEmpty()
             val rawTokens = clean.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
             val filteredTokens = rawTokens.filterNot {
@@ -171,7 +223,7 @@ class Co3xApiClient(context: Context) {
     suspend fun getDetails(slugOrUrl: String, title: String = ""): MovieDetails? {
         val key = "details_${slugOrUrl.lowercase().trim()}"
         return getCached(key) {
-            val raw = fetchJsonString("/api/details?url=${enc(slugOrUrl)}&title=${enc(title)}") ?: return@getCached null
+            val raw = fetchJsonString("/api/details?url=${enc(slugOrUrl)}&title=${enc(title)}")
             val parsed = gson.fromJson(raw, DetailsResponse::class.java)
             parsed?.details ?: parsed?.data
         }
@@ -187,7 +239,6 @@ class Co3xApiClient(context: Context) {
         return getCached(key, forceRefresh = forceRefresh) {
             val epPart = if (epIdx != null && epIdx >= 0) "&ep=$epIdx" else ""
             val raw = fetchJsonString("/api/streams?url=${enc(slugOrUrl)}&title=${enc(title)}$epPart")
-                ?: return@getCached null
             val parsed = gson.fromJson(raw, StreamsResponse::class.java) ?: return@getCached null
             val filteredServers = parsed.servers.filter { srv ->
                 (srv.directM3u8.isNotBlank() && !srv.directM3u8.contains("/api/downloads/stream")) ||
@@ -229,7 +280,7 @@ class Co3xApiClient(context: Context) {
                 if (movie.mediaType.isNotBlank()) sb.append("&type=").append(enc(movie.mediaType))
                 val s = movie.effectiveSlug()
                 if (s.isNotBlank() && !s.startsWith("search:")) sb.append("&url=").append(enc(s))
-                val raw = fetchJsonString(sb.toString()) ?: return@withContext null
+                val raw = fetchJsonString(sb.toString())
                 val parsed = gson.fromJson(raw, PosterResponse::class.java)
                 if (parsed != null) posterCache[key] = parsed
                 parsed

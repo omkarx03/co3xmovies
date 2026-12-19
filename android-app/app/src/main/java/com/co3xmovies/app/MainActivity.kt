@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
@@ -33,10 +34,17 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -69,6 +77,7 @@ import com.co3xmovies.app.ui.theme.Co3xBorderSubtle
 import com.co3xmovies.app.ui.theme.Co3xGold
 import com.co3xmovies.app.ui.theme.Co3xMoviesTheme
 import com.co3xmovies.app.ui.theme.Co3xRed
+import com.co3xmovies.app.ui.theme.Co3xSurface
 import com.co3xmovies.app.ui.theme.Co3xSurfaceElevated
 import com.co3xmovies.app.ui.theme.Co3xTextMuted
 import com.co3xmovies.app.ui.theme.Co3xTextPrimary
@@ -109,8 +118,10 @@ private fun Co3xAppRoot(viewModel: MainViewModel) {
     val watchlist by viewModel.watchlist.collectAsState()
     val downloads by viewModel.downloads.collectAsState()
     val toastMsg by viewModel.toastMessage.collectAsState()
+    val serverBaseUrl by viewModel.serverBaseUrl.collectAsState()
 
     var showIntroSplash by remember { mutableStateOf(true) }
+    var showServerDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         delay(850L)
@@ -147,7 +158,8 @@ private fun Co3xAppRoot(viewModel: MainViewModel) {
                 if (showChrome) {
                     Co3xBrandHeader(
                         isServerOnline = isServerOnline,
-                        modifier = Modifier.statusBarsPadding()
+                        modifier = Modifier.statusBarsPadding(),
+                        onServerClick = { showServerDialog = true }
                     )
                 }
             },
@@ -176,7 +188,8 @@ private fun Co3xAppRoot(viewModel: MainViewModel) {
                             onWatchNow = { viewModel.watchMovie(it) },
                             onToggleWatchlist = toggleWatchlistWithToast,
                             onSeeAllMovies = { cat -> viewModel.selectTab(MainTab.MOVIES, cat) },
-                            onSelectWorldCat = { viewModel.selectWorldwideCategory(it) }
+                            onSelectWorldCat = { viewModel.selectWorldwideCategory(it) },
+                            onChangeServer = { showServerDialog = true }
                         )
                     }
 
@@ -339,7 +352,85 @@ private fun Co3xAppRoot(viewModel: MainViewModel) {
                 }
             }
         }
+
+        if (showServerDialog) {
+            ServerSettingsDialog(
+                currentUrl = serverBaseUrl,
+                defaultLanUrl = viewModel.apiClient.defaultLanUrl(),
+                onDismiss = { showServerDialog = false },
+                onSave = { newUrl ->
+                    showServerDialog = false
+                    viewModel.updateServerBaseUrl(newUrl)
+                }
+            )
+        }
     }
+}
+
+@Composable
+private fun ServerSettingsDialog(
+    currentUrl: String,
+    defaultLanUrl: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var draft by remember(currentUrl) { mutableStateOf(currentUrl) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Co3xSurface,
+        title = { Text("Server Connection", color = Co3xTextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Set your PC Wi-Fi URL (same Wi-Fi required) or Vercel cloud URL:",
+                    color = Co3xTextMuted,
+                    fontSize = 12.sp
+                )
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    singleLine = true,
+                    label = { Text("Backend URL", color = Co3xTextMuted) },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Co3xTextPrimary,
+                        unfocusedTextColor = Co3xTextPrimary,
+                        focusedBorderColor = Co3xGold,
+                        unfocusedBorderColor = Co3xBorderSubtle,
+                        cursorColor = Co3xGold
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { draft = defaultLanUrl },
+                        border = BorderStroke(1.dp, Co3xGold.copy(alpha = 0.6f))
+                    ) {
+                        Text("PC Wi-Fi", color = Co3xGold, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = { draft = "https://co3xmovies.vercel.app" },
+                        border = BorderStroke(1.dp, Co3xBorderSubtle)
+                    ) {
+                        Text("Vercel", color = Co3xTextPrimary, fontSize = 12.sp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(draft) },
+                colors = ButtonDefaults.buttonColors(containerColor = Co3xGold, contentColor = Co3xBlack)
+            ) {
+                Text("Save & Connect", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = Co3xTextMuted)
+            }
+        }
+    )
 }
 
 private data class BottomNavItem(
