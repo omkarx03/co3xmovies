@@ -42,7 +42,14 @@ app.use((req, res, next) => {
 });
 
 // Static assets
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(path.join(__dirname, 'public'), {
+  setHeaders(res, filePath) {
+    if (filePath.endsWith('.apk')) {
+      res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+      res.setHeader('Content-Disposition', 'attachment; filename="CO3XMOVIES-v1.0.0-release.apk"');
+    }
+  }
+}));
 
 // API Routes (scraper routes stay free of cold DB seeding I/O)
 app.use('/api/auth', ensureDbSeeded, require('./routes/auth'));
