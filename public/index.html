@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CO3XMOVIES</title>
-  <meta name="description" content="CO3XMOVIES — Fast, worldwide movie &amp; web series streaming and offline download application.">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>COX MOVIES</title>
+  <meta name="description" content="COX MOVIES — Fast, worldwide movie &amp; web series streaming and offline download application.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
@@ -18,8 +18,8 @@
   <!-- Sticky Glassmorphic Navigation Header -->
   <header class="navbar" id="navbar">
     <div class="nav-inner">
-      <!-- CO3XHDMOVIES Brand Logo -->
-      <a href="#home" class="brand-logo" id="logo-link" aria-label="CO3XMOVIES Home">
+      <!-- COX MOVIES Brand Logo (Yellow/Red kept strictly inside logo) -->
+      <a href="#home" class="brand-logo" id="logo-link" aria-label="COX MOVIES Home">
         <svg class="brand-play-icon" viewBox="0 0 44 40" width="32" height="29" aria-hidden="true">
           <defs>
             <linearGradient id="co3xGold" x1="0%" y1="0%" x2="100%" y2="100%">
@@ -31,28 +31,27 @@
           <path d="M12 2.2C25.5 2.5 39.5 10.5 39.5 20C39.5 29.5 25.5 37.5 12 37.8C23.5 35.2 35.8 28.4 35.8 20C35.8 11.6 23.5 4.8 12 2.2Z" fill="url(#co3xGold)" />
         </svg>
         <span class="brand-wordmark">
-          <span class="brand-co3">CO3</span><span class="brand-x">X</span>
-          <span class="brand-hd">HD</span>
+          <span class="brand-co3">CO</span><span class="brand-x">X</span>
           <span class="brand-movies">MOVIES</span>
         </span>
       </a>
 
-      <!-- Primary Navigation Buttons -->
+      <!-- Desktop Primary Navigation (Matches 5-Tab OTT Bar) -->
       <nav class="nav-links" id="nav-links" aria-label="Main Navigation">
-        <button type="button" class="nav-btn active" data-page="home">Home</button>
-        <button type="button" class="nav-btn" data-page="movies">Movies</button>
-        <button type="button" class="nav-btn" data-page="series">Web Series</button>
+        <button type="button" class="nav-btn active" data-page="home" data-i18n="navHome">Home</button>
+        <button type="button" class="nav-btn" data-page="search" data-i18n="navSearch">Search</button>
+        <button type="button" class="nav-btn" data-page="series" data-i18n="navLiveTv">Live TV</button>
         <button type="button" class="nav-btn" data-page="downloads">
-          Downloads
+          <span data-i18n="navDownloads">Downloads</span>
           <span class="nav-count-badge" id="nav-dl-badge" hidden>0</span>
         </button>
-        <button type="button" class="nav-btn" data-page="watchlist">
-          Watchlist
+        <button type="button" class="nav-btn" data-page="profile">
+          <span data-i18n="navProfile">Profile</span>
           <span class="nav-count-badge nav-count-muted" id="nav-wl-badge" hidden>0</span>
         </button>
       </nav>
 
-      <!-- HDHub4u Server Status, Android APK Link & Mobile Menu -->
+      <!-- Header Right Actions: Search, Settings, Profile Icons + APK Download -->
       <div class="nav-right">
         <a href="/downloads/CO3XMOVIES-v2.2.0-release.apk" download="CO3XMOVIES-v2.2.0-release.apk" class="app-dl-pill" id="header-apk-btn" title="Download CO3XMOVIES Android APK">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -60,8 +59,28 @@
             <polyline points="7 10 12 15 17 10"/>
             <line x1="12" y1="15" x2="12" y2="3"/>
           </svg>
-          <span>Get App</span>
+          <span data-i18n="getApp">Get App</span>
         </a>
+
+        <button type="button" class="header-icon-btn" id="header-search-btn" data-i18n-aria="navSearch" aria-label="Search">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7.5"></circle>
+            <line x1="20" y1="20" x2="16.5" y2="16.5"></line>
+          </svg>
+        </button>
+
+        <button type="button" class="header-icon-btn" id="header-settings-btn" data-i18n-aria="navSettings" aria-label="Settings">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51.23.1.48.14.73.14H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+
+        <button type="button" class="header-avatar-btn" id="header-profile-btn" data-i18n-aria="navProfile" aria-label="Profile">
+          <span id="header-avatar-text">CV</span>
+        </button>
+
+        <!-- Kept hidden per UI rule -->
         <div class="server-pill" id="live-status-pill" title="Server Status" hidden>
           <span class="node-status-dot" id="live-status-dot"></span>
           <span class="server-pill-label"></span>
@@ -85,7 +104,7 @@
          VIEW 1: HOME
          ============================================================ -->
     <section class="page-view active" id="view-home" aria-label="Homepage">
-      <!-- Featured New Movie Spotlight Split-Frame Carousel -->
+      <!-- Featured Movie Spotlight Banner -->
       <div class="hero-spotlight" id="hero-spotlight" hidden>
         <div class="hero-backdrop-wrap" id="hero-bg">
           <img id="hero-bg-img" class="hero-bg-img" alt="" referrerpolicy="no-referrer" decoding="async">
@@ -99,12 +118,12 @@
             <div class="hero-meta" id="hero-meta"></div>
             <p class="hero-desc" id="hero-desc"></p>
             <div class="hero-actions">
-              <button type="button" class="btn btn-red btn-lg" id="hero-watch-btn">
+              <button type="button" class="btn btn-primary btn-lg" id="hero-watch-btn">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
-                Watch Now
+                <span data-i18n="watchNow">Watch Now</span>
               </button>
-              <button type="button" class="btn btn-yellow-outline btn-lg" id="hero-details-btn">View Details</button>
-              <button type="button" class="btn btn-dark btn-lg" id="hero-watchlist-btn">+ Watchlist</button>
+              <button type="button" class="btn btn-blue-outline btn-lg" id="hero-details-btn" data-i18n="viewDetails">Details</button>
+              <button type="button" class="btn btn-dark btn-lg" id="hero-watchlist-btn" data-i18n="addWatchlist">+ Watchlist</button>
             </div>
           </div>
 
@@ -120,20 +139,20 @@
         </div>
       </div>
 
-      <!-- 1. Featured Movies -->
-      <section class="home-section" id="section-featured">
+      <!-- 1. Latest Movies (IMMEDIATELY below banner, sorted newest -> oldest) -->
+      <section class="home-section" id="section-latest">
         <div class="section-header">
           <div class="section-title-wrap">
             <span class="section-accent-bar"></span>
-            <h2 class="section-title">Featured Movies</h2>
+            <h2 class="section-title" data-i18n="latestMovies">Latest Movies</h2>
           </div>
           <div class="section-controls">
-            <button type="button" class="shelf-arrow-btn" data-scroll="row-featured" data-dir="-1" aria-label="Scroll Featured left">‹</button>
-            <button type="button" class="shelf-arrow-btn" data-scroll="row-featured" data-dir="1" aria-label="Scroll Featured right">›</button>
-            <button type="button" class="section-more-btn" data-nav="movies" data-cat="featured">See All →</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-latest" data-dir="-1" aria-label="Scroll Latest left">‹</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-latest" data-dir="1" aria-label="Scroll Latest right">›</button>
+            <button type="button" class="section-more-btn" data-nav="movies" data-cat="all" data-i18n="seeAll">See All →</button>
           </div>
         </div>
-        <div class="poster-row" id="row-featured"></div>
+        <div class="poster-row" id="row-latest"></div>
       </section>
 
       <!-- 2. Trending Movies -->
@@ -141,103 +160,103 @@
         <div class="section-header">
           <div class="section-title-wrap">
             <span class="section-accent-bar"></span>
-            <h2 class="section-title">Trending Movies</h2>
+            <h2 class="section-title" data-i18n="trendingMovies">Trending Movies</h2>
           </div>
           <div class="section-controls">
             <button type="button" class="shelf-arrow-btn" data-scroll="row-trending" data-dir="-1" aria-label="Scroll Trending left">‹</button>
             <button type="button" class="shelf-arrow-btn" data-scroll="row-trending" data-dir="1" aria-label="Scroll Trending right">›</button>
-            <button type="button" class="section-more-btn" data-nav="movies" data-cat="trending">See All →</button>
+            <button type="button" class="section-more-btn" data-nav="movies" data-cat="trending" data-i18n="seeAll">See All →</button>
           </div>
         </div>
         <div class="poster-row" id="row-trending"></div>
       </section>
 
-      <!-- 3. New Releases -->
-      <section class="home-section" id="section-latest">
-        <div class="section-header">
-          <div class="section-title-wrap">
-            <span class="section-accent-bar"></span>
-            <h2 class="section-title">New Releases</h2>
-          </div>
-          <div class="section-controls">
-            <button type="button" class="shelf-arrow-btn" data-scroll="row-latest" data-dir="-1" aria-label="Scroll Latest left">‹</button>
-            <button type="button" class="shelf-arrow-btn" data-scroll="row-latest" data-dir="1" aria-label="Scroll Latest right">›</button>
-            <button type="button" class="section-more-btn" data-nav="movies" data-cat="all">See All →</button>
-          </div>
-        </div>
-        <div class="poster-row" id="row-latest"></div>
-      </section>
-
-      <!-- 4. Popular Movies -->
+      <!-- 3. Popular Movies -->
       <section class="home-section" id="section-popular">
         <div class="section-header">
           <div class="section-title-wrap">
             <span class="section-accent-bar"></span>
-            <h2 class="section-title">Popular Movies</h2>
+            <h2 class="section-title" data-i18n="popularMovies">Popular Movies</h2>
           </div>
           <div class="section-controls">
             <button type="button" class="shelf-arrow-btn" data-scroll="row-popular" data-dir="-1" aria-label="Scroll Popular left">‹</button>
             <button type="button" class="shelf-arrow-btn" data-scroll="row-popular" data-dir="1" aria-label="Scroll Popular right">›</button>
-            <button type="button" class="section-more-btn" data-nav="movies" data-cat="top_rated">See All →</button>
+            <button type="button" class="section-more-btn" data-nav="movies" data-cat="top_rated" data-i18n="seeAll">See All →</button>
           </div>
         </div>
         <div class="poster-row" id="row-popular"></div>
       </section>
 
-      <!-- 5. Recommended Movies -->
-      <section class="home-section" id="section-recommended">
+      <!-- 4. Cinema Hits & Blockbusters -->
+      <section class="home-section" id="section-featured">
         <div class="section-header">
           <div class="section-title-wrap">
             <span class="section-accent-bar"></span>
-            <h2 class="section-title">Recommended Movies</h2>
+            <h2 class="section-title" data-i18n="cinemaHits">Cinema Hits &amp; Blockbusters</h2>
           </div>
           <div class="section-controls">
-            <button type="button" class="shelf-arrow-btn" data-scroll="row-recommended" data-dir="-1" aria-label="Scroll Recommended left">‹</button>
-            <button type="button" class="shelf-arrow-btn" data-scroll="row-recommended" data-dir="1" aria-label="Scroll Recommended right">›</button>
-            <button type="button" class="section-more-btn" data-nav="movies" data-cat="hollywood">See All →</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-featured" data-dir="-1" aria-label="Scroll Hits left">‹</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-featured" data-dir="1" aria-label="Scroll Hits right">›</button>
+            <button type="button" class="section-more-btn" data-nav="movies" data-cat="featured" data-i18n="seeAll">See All →</button>
           </div>
         </div>
-        <div class="poster-row" id="row-recommended"></div>
+        <div class="poster-row" id="row-featured"></div>
       </section>
 
-      <!-- 6. World Cinema & Global OTT Explorer -->
+      <!-- 5. Latest Web Series -->
+      <section class="home-section" id="section-latest-series">
+        <div class="section-header">
+          <div class="section-title-wrap">
+            <span class="section-accent-bar"></span>
+            <h2 class="section-title" data-i18n="latestSeries">Latest Web Series</h2>
+          </div>
+          <div class="section-controls">
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-latest-series" data-dir="-1" aria-label="Scroll Series left">‹</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-latest-series" data-dir="1" aria-label="Scroll Series right">›</button>
+            <button type="button" class="section-more-btn" data-nav="series" data-cat="web-series" data-i18n="seeAll">See All →</button>
+          </div>
+        </div>
+        <div class="poster-row" id="row-latest-series"></div>
+      </section>
+
+      <!-- 6. Category Sections Explorer -->
       <section class="home-section" id="section-worldwide">
         <div class="section-header">
           <div class="section-title-wrap">
             <span class="section-accent-bar"></span>
-            <h2 class="section-title">Worldwide Cinema &amp; Global Shows</h2>
+            <h2 class="section-title" data-i18n="worldwideCategories">Explore Categories</h2>
           </div>
           <div class="section-controls">
-            <button type="button" class="shelf-arrow-btn" data-scroll="row-worldwide" data-dir="-1" aria-label="Scroll Worldwide left">‹</button>
-            <button type="button" class="shelf-arrow-btn" data-scroll="row-worldwide" data-dir="1" aria-label="Scroll Worldwide right">›</button>
-            <button type="button" class="section-more-btn" id="worldwide-see-all-btn" data-nav="movies" data-cat="worldwide">See All →</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-worldwide" data-dir="-1" aria-label="Scroll Categories left">‹</button>
+            <button type="button" class="shelf-arrow-btn" data-scroll="row-worldwide" data-dir="1" aria-label="Scroll Categories right">›</button>
+            <button type="button" class="section-more-btn" id="worldwide-see-all-btn" data-nav="movies" data-cat="worldwide" data-i18n="seeAll">See All →</button>
           </div>
         </div>
         <div class="filter-bar filter-bar-compact" id="home-worldwide-tabs">
-          <button type="button" class="filter-pill active" data-world-cat="worldwide">All Worldwide</button>
-          <button type="button" class="filter-pill" data-world-cat="hollywood">Hollywood</button>
-          <button type="button" class="filter-pill" data-world-cat="bollywood">Bollywood</button>
-          <button type="button" class="filter-pill" data-world-cat="south">South Indian</button>
-          <button type="button" class="filter-pill" data-world-cat="korean">Korean</button>
-          <button type="button" class="filter-pill" data-world-cat="anime">Anime &amp; Animated</button>
-          <button type="button" class="filter-pill" data-world-cat="spanish">Spanish</button>
-          <button type="button" class="filter-pill" data-world-cat="punjabi">Punjabi</button>
-          <button type="button" class="filter-pill" data-world-cat="netflix">Netflix</button>
-          <button type="button" class="filter-pill" data-world-cat="amazon-prime">Prime Video</button>
-          <button type="button" class="filter-pill" data-world-cat="dual-audio">Dual Audio</button>
+          <button type="button" class="filter-pill active" data-world-cat="worldwide" data-i18n="allWorldwide">All Worldwide</button>
+          <button type="button" class="filter-pill" data-world-cat="hollywood" data-i18n="hollywood">Hollywood</button>
+          <button type="button" class="filter-pill" data-world-cat="bollywood" data-i18n="bollywood">Bollywood</button>
+          <button type="button" class="filter-pill" data-world-cat="south" data-i18n="southIndian">South Indian</button>
+          <button type="button" class="filter-pill" data-world-cat="korean" data-i18n="korean">Korean</button>
+          <button type="button" class="filter-pill" data-world-cat="anime" data-i18n="animeAnimated">Anime &amp; Animated</button>
+          <button type="button" class="filter-pill" data-world-cat="spanish" data-i18n="spanish">Spanish</button>
+          <button type="button" class="filter-pill" data-world-cat="punjabi" data-i18n="punjabi">Punjabi</button>
+          <button type="button" class="filter-pill" data-world-cat="netflix" data-i18n="netflix">Netflix</button>
+          <button type="button" class="filter-pill" data-world-cat="amazon-prime" data-i18n="primeVideo">Prime Video</button>
+          <button type="button" class="filter-pill" data-world-cat="dual-audio" data-i18n="dualAudio">Dual Audio</button>
         </div>
         <div class="poster-row" id="row-worldwide"></div>
       </section>
     </section>
 
     <!-- ============================================================
-         VIEW 2: MOVIES CATALOG (WORLDWIDE REGIONS, LANGUAGES & GENRES)
+         VIEW 2: MOVIES CATALOG
          ============================================================ -->
     <section class="page-view" id="view-movies" aria-label="Movies Catalog">
       <div class="page-header">
         <div>
-          <h1 class="page-title" id="movies-title">Worldwide Movies</h1>
-          <p class="page-subtitle" id="movies-subtitle">Explore global releases directly on CO3XMOVIES</p>
+          <h1 class="page-title" id="movies-title" data-i18n="moviesCatalogTitle">Worldwide Movies</h1>
+          <p class="page-subtitle" id="movies-subtitle" data-i18n="moviesCatalogSub">Explore global releases sorted newest to oldest</p>
         </div>
         <span class="page-count-pill" id="movies-count-badge" hidden>0 titles</span>
       </div>
@@ -275,21 +294,21 @@
       <div class="empty-state" id="movies-empty" hidden>
         <p class="empty-title">No movies available right now.</p>
         <p class="empty-text">Could not load movies right now. Please try again.</p>
-        <button type="button" class="btn btn-yellow-outline" id="movies-retry-btn">Retry</button>
+        <button type="button" class="btn btn-blue-outline" id="movies-retry-btn" data-i18n="retry">Retry</button>
       </div>
       <div class="load-more-wrap" id="movies-load-more-wrap" hidden>
-        <button type="button" class="btn btn-dark btn-lg" id="movies-load-more-btn">Load More Titles</button>
+        <button type="button" class="btn btn-dark btn-lg" id="movies-load-more-btn" data-i18n="loadMore">Load More Titles</button>
       </div>
     </section>
 
     <!-- ============================================================
-         VIEW 3: WEB SERIES CATALOG (WORLDWIDE SHOWS & OTT SERIES)
+         VIEW 3: LIVE TV & WEB SERIES CATALOG (Real API data, zero fake channels)
          ============================================================ -->
-    <section class="page-view" id="view-series" aria-label="Web Series Catalog">
+    <section class="page-view" id="view-series" aria-label="Live TV and Web Series">
       <div class="page-header">
         <div>
-          <h1 class="page-title">Web Series &amp; Global Shows</h1>
-          <p class="page-subtitle">Stream complete worldwide seasons and episodes directly on CO3XMOVIES</p>
+          <h1 class="page-title" data-i18n="liveTvTitle">Live TV &amp; Web Series</h1>
+          <p class="page-subtitle" data-i18n="liveTvSub">Real web series &amp; global TV shows from the live catalog (no fake channels)</p>
         </div>
         <span class="page-count-pill" id="series-count-badge" hidden>0 shows</span>
       </div>
@@ -309,10 +328,10 @@
       <div class="empty-state" id="series-empty" hidden>
         <p class="empty-title">No web series found.</p>
         <p class="empty-text">Unable to load web series right now.</p>
-        <button type="button" class="btn btn-yellow-outline" id="series-retry-btn">Retry</button>
+        <button type="button" class="btn btn-blue-outline" id="series-retry-btn" data-i18n="retry">Retry</button>
       </div>
       <div class="load-more-wrap" id="series-load-more-wrap" hidden>
-        <button type="button" class="btn btn-dark btn-lg" id="series-load-more-btn">Load More Series</button>
+        <button type="button" class="btn btn-dark btn-lg" id="series-load-more-btn" data-i18n="loadMore">Load More Titles</button>
       </div>
     </section>
 
@@ -323,14 +342,14 @@
       <div class="search-fs-shell">
         <div class="search-fs-sticky">
           <header class="search-fs-header">
-            <button type="button" class="search-fs-icon-btn" id="search-back-btn" aria-label="Back">
+            <button type="button" class="search-fs-icon-btn" id="search-back-btn" data-i18n-aria="back" aria-label="Back">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <line x1="19" y1="12" x2="5" y2="12"></line>
                 <polyline points="12 19 5 12 12 5"></polyline>
               </svg>
             </button>
-            <h1 class="search-fs-title">Search Movies</h1>
-            <button type="button" class="search-fs-icon-btn" id="search-close-btn" aria-label="Close Search">
+            <h1 class="search-fs-title" data-i18n="searchTitle">Search COX MOVIES</h1>
+            <button type="button" class="search-fs-icon-btn" id="search-close-btn" data-i18n-aria="close" aria-label="Close Search">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <line x1="18" y1="6" x2="6" y2="18"></line>
                 <line x1="6" y1="6" x2="18" y2="18"></line>
@@ -347,8 +366,9 @@
               type="search"
               id="search-input"
               class="search-fs-input"
-              placeholder="Search movies..."
-              aria-label="Search worldwide movies, series, and anime"
+              data-i18n-placeholder="searchPlaceholder"
+              placeholder="Search movies, series, actors..."
+              aria-label="Search movies, series, and actors"
             >
             <button type="button" class="search-fs-clear-btn" id="search-clear-btn" aria-label="Clear search" hidden>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
@@ -358,32 +378,64 @@
             </button>
           </form>
 
-          <div class="search-fs-filters" id="search-filter-bar" role="tablist" aria-label="Filter Search Results">
-            <button type="button" class="search-filter-pill active" data-search-filter="all">All</button>
-            <button type="button" class="search-filter-pill" data-search-filter="movies">Movies</button>
-            <button type="button" class="search-filter-pill" data-search-filter="series">Series</button>
-            <button type="button" class="search-filter-pill" data-search-filter="anime">Anime</button>
+          <!-- Live Suggestions Dropdown -->
+          <div class="search-suggestions" id="search-suggestions" hidden>
+            <div class="search-panel-label" data-i18n="liveSuggestions">Live Suggestions</div>
+            <div class="search-suggestions-list" id="search-suggestions-list"></div>
           </div>
 
-          <div class="search-fs-meta">
-            <div class="search-fs-meta-left">
-              <h2 class="search-results-heading" id="search-results-title">Search Results</h2>
-              <div class="search-status-inline" id="search-loading" hidden>
-                <span class="spinner-sm"></span>
-              </div>
-            </div>
-            <span class="search-found-count" id="search-results-subtitle">Found: 0</span>
+          <div class="search-fs-filters" id="search-filter-bar" role="tablist" aria-label="Filter Search Results">
+            <button type="button" class="search-filter-pill active" data-search-filter="all" data-i18n="filterAll">All</button>
+            <button type="button" class="search-filter-pill" data-search-filter="movies" data-i18n="filterMovies">Movies</button>
+            <button type="button" class="search-filter-pill" data-search-filter="series" data-i18n="filterSeries">Series</button>
+            <button type="button" class="search-filter-pill" data-search-filter="anime" data-i18n="filterAnime">Anime</button>
           </div>
+        </div>
+
+        <!-- Discovery Blocks (shown while query is empty) -->
+        <div class="search-discovery" id="search-discovery">
+          <div class="search-discovery-block" id="search-recent-wrap" hidden>
+            <div class="search-panel-head">
+              <span class="search-panel-label" data-i18n="recentSearches">Recent Searches</span>
+              <button type="button" class="search-link-btn" id="search-clear-recent-btn" data-i18n="clearAll">Clear All</button>
+            </div>
+            <div class="chip-row" id="search-recent-chips"></div>
+          </div>
+
+          <div class="search-discovery-block" id="search-trending-wrap" hidden>
+            <div class="search-panel-label" data-i18n="trendingTitles">Trending Titles</div>
+            <div class="chip-row" id="search-trending-chips"></div>
+          </div>
+
+          <div class="search-discovery-block">
+            <div class="search-panel-label" data-i18n="popularSearches">Popular Searches</div>
+            <div class="chip-row" id="search-popular-chips"></div>
+          </div>
+
+          <div class="search-discovery-block">
+            <div class="search-panel-label" data-i18n="browseCategories">Browse Categories</div>
+            <div class="category-chip-grid" id="search-category-chips"></div>
+          </div>
+        </div>
+
+        <div class="search-fs-meta">
+          <div class="search-fs-meta-left">
+            <h2 class="search-results-heading" id="search-results-title" data-i18n="searchResults">Search Results</h2>
+            <div class="search-status-inline" id="search-loading" hidden>
+              <span class="spinner-sm"></span>
+            </div>
+          </div>
+          <span class="search-found-count" id="search-results-subtitle">Found: 0</span>
         </div>
 
         <div class="poster-grid search-fs-grid" id="grid-search"></div>
 
         <div class="empty-state" id="search-empty" hidden>
-          <p class="empty-title" id="search-empty-title">No matching movies found</p>
-          <p class="empty-text" id="search-empty-text">Try searching with a different title or keyword.</p>
+          <p class="empty-title" id="search-empty-title" data-i18n="searchEmptyTitle">No matching titles found</p>
+          <p class="empty-text" id="search-empty-text" data-i18n="searchEmptyText">Try searching a different movie, series, or actor name.</p>
           <div class="empty-actions">
-            <button type="button" class="btn btn-yellow-outline" id="search-retry-btn" hidden>Retry Search</button>
-            <button type="button" class="btn btn-dark" id="search-empty-back-btn">Back</button>
+            <button type="button" class="btn btn-blue-outline" id="search-retry-btn" hidden data-i18n="retry">Retry</button>
+            <button type="button" class="btn btn-dark" id="search-empty-back-btn" data-i18n="back">Back</button>
           </div>
         </div>
       </div>
@@ -394,13 +446,12 @@
          ============================================================ -->
     <section class="page-view" id="view-details" aria-label="Movie Details">
       <div class="detail-top-nav">
-        <button type="button" class="btn btn-dark btn-sm" id="detail-back-btn">← Back</button>
+        <button type="button" class="btn btn-dark btn-sm" id="detail-back-btn">← <span data-i18n="back">Back</span></button>
         <span class="detail-source-tag" hidden>
           <span class="detail-source-dot"></span>
         </span>
       </div>
 
-      <!-- Loading Skeleton for Details -->
       <div class="detail-skeleton" id="detail-skeleton" hidden>
         <div class="skeleton-poster"></div>
         <div class="skeleton-lines">
@@ -412,17 +463,15 @@
         </div>
       </div>
 
-      <!-- Error State for Details -->
       <div class="empty-state" id="detail-error" hidden>
         <p class="empty-title">Unable to load movie details</p>
         <p class="empty-text" id="detail-error-msg">Could not retrieve details for this title.</p>
         <div class="empty-actions">
-          <button type="button" class="btn btn-yellow-outline" id="detail-retry-btn">Retry</button>
-          <button type="button" class="btn btn-dark" id="detail-error-back-btn">Go Back</button>
+          <button type="button" class="btn btn-blue-outline" id="detail-retry-btn" data-i18n="retry">Retry</button>
+          <button type="button" class="btn btn-dark" id="detail-error-back-btn" data-i18n="back">Back</button>
         </div>
       </div>
 
-      <!-- Details Content -->
       <div class="detail-content" id="detail-content" hidden>
         <div class="detail-hero">
           <div class="detail-hero-bg" id="detail-hero-bg"></div>
@@ -438,49 +487,48 @@
               <p class="detail-full-title" id="detail-full-title" hidden></p>
 
               <div class="detail-description-wrap">
-                <h2 class="detail-section-label">Storyline</h2>
+                <h2 class="detail-section-label" data-i18n="storyline">Storyline</h2>
                 <p class="detail-description" id="detail-description"></p>
               </div>
 
               <div class="detail-actions">
-                <button type="button" class="btn btn-red btn-lg" id="detail-watch-btn">
+                <button type="button" class="btn btn-primary btn-lg" id="detail-watch-btn">
                   <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
-                  Watch Movie
+                  <span data-i18n="watchMovie">Watch Movie</span>
                 </button>
-                <button type="button" class="btn btn-dark btn-lg" id="detail-watchlist-btn">+ Watch List</button>
-                <button type="button" class="btn btn-yellow btn-lg" id="detail-download-btn">
+                <button type="button" class="btn btn-dark btn-lg" id="detail-watchlist-btn" data-i18n="addWatchlist">+ Watchlist</button>
+                <button type="button" class="btn btn-blue-outline btn-lg" id="detail-download-btn">
                   <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                     <polyline points="7 10 12 15 17 10" />
                     <line x1="12" y1="15" x2="12" y2="3" />
                   </svg>
-                  Download
+                  <span data-i18n="download">Download</span>
                 </button>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- Episodes Grid for Web Series (Clean single stream per episode; never multi-server clutter) -->
         <div class="detail-sources" id="detail-sources" hidden>
-          <h2 class="detail-section-label" id="detail-sources-title">Episodes</h2>
+          <h2 class="detail-section-label" id="detail-sources-title" data-i18n="episodes">Episodes</h2>
           <div class="source-list" id="detail-sources-list"></div>
         </div>
       </div>
     </section>
 
     <!-- ============================================================
-         VIEW 6: DEDICATED DOWNLOADS PAGE & DASHBOARD
+         VIEW 6: DOWNLOADS MANAGER
          ============================================================ -->
     <section class="page-view" id="view-downloads" aria-label="Downloads Manager">
       <div class="page-header">
         <div>
-          <h1 class="page-title">Downloads</h1>
-          <p class="page-subtitle" id="downloads-storage-info">Offline private browser storage</p>
+          <h1 class="page-title" data-i18n="downloadsTitle">Downloads</h1>
+          <p class="page-subtitle" id="downloads-storage-info" data-i18n="downloadsSub">Offline private browser storage</p>
         </div>
         <div class="page-header-actions">
-          <a href="/downloads/CO3XMOVIES-v2.2.0-release.apk" download="CO3XMOVIES-v2.2.0-release.apk" class="btn btn-yellow btn-sm" id="downloads-apk-btn">Download Android APK</a>
-          <button type="button" class="btn btn-dark btn-sm" id="downloads-clear-btn">Clear Completed</button>
+          <a href="/downloads/CO3XMOVIES-v2.2.0-release.apk" download="CO3XMOVIES-v2.2.0-release.apk" class="btn btn-primary btn-sm" id="downloads-apk-btn" data-i18n="downloadApk">Download Android APK</a>
+          <button type="button" class="btn btn-dark btn-sm" id="downloads-clear-btn" data-i18n="clearCompleted">Clear Completed</button>
         </div>
       </div>
 
@@ -489,74 +537,465 @@
           <strong class="android-app-banner-title">CO3XMOVIES Android App (v2.2.0)</strong>
           <p class="android-app-banner-sub">Native HLS &amp; MP4 ExoPlayer, fullscreen search, watchlist, and fast streaming (4.4 MB • Android 7.0+)</p>
         </div>
-        <a href="/downloads/CO3XMOVIES-v2.2.0-release.apk" download="CO3XMOVIES-v2.2.0-release.apk" class="btn btn-red btn-sm" id="android-apk-banner-btn">Download APK</a>
+        <a href="/downloads/CO3XMOVIES-v2.2.0-release.apk" download="CO3XMOVIES-v2.2.0-release.apk" class="btn btn-primary btn-sm" id="android-apk-banner-btn">Download APK</a>
       </div>
 
-      <!-- Downloads Dashboard Summary -->
       <div class="dl-dashboard" role="tablist" aria-label="Download status filter">
         <button type="button" class="dl-stat-card active" data-dl-filter="all">
           <span class="dl-stat-count" id="stat-all">0</span>
-          <span class="dl-stat-label">All</span>
+          <span class="dl-stat-label" data-i18n="statAll">All</span>
         </button>
         <button type="button" class="dl-stat-card" data-dl-filter="downloading">
-          <span class="dl-stat-count text-yellow" id="stat-downloading">0</span>
-          <span class="dl-stat-label">Downloading</span>
+          <span class="dl-stat-count text-blue" id="stat-downloading">0</span>
+          <span class="dl-stat-label" data-i18n="statDownloading">Downloading</span>
         </button>
         <button type="button" class="dl-stat-card" data-dl-filter="paused">
           <span class="dl-stat-count text-muted" id="stat-paused">0</span>
-          <span class="dl-stat-label">Paused</span>
+          <span class="dl-stat-label" data-i18n="statPaused">Paused</span>
         </button>
         <button type="button" class="dl-stat-card" data-dl-filter="completed">
           <span class="dl-stat-count text-green" id="stat-completed">0</span>
-          <span class="dl-stat-label">Completed</span>
+          <span class="dl-stat-label" data-i18n="statCompleted">Completed</span>
         </button>
         <button type="button" class="dl-stat-card" data-dl-filter="failed">
           <span class="dl-stat-count text-red" id="stat-failed">0</span>
-          <span class="dl-stat-label">Failed</span>
+          <span class="dl-stat-label" data-i18n="statFailed">Failed</span>
         </button>
       </div>
 
-      <!-- Download Items List -->
       <div class="dl-list" id="downloads-list"></div>
 
-      <!-- Empty Downloads State -->
       <div class="empty-state" id="downloads-empty" hidden>
-        <p class="empty-title">No downloads in this view</p>
-        <p class="empty-text">Select any movie or episode and click Download to save it for offline playback.</p>
-        <button type="button" class="btn btn-yellow-outline" data-nav="home">Browse Movies</button>
+        <p class="empty-title" data-i18n="downloadsEmptyTitle">No downloads in this view</p>
+        <p class="empty-text" data-i18n="downloadsEmptyText">Select any movie or episode and click Download to save it offline.</p>
+        <button type="button" class="btn btn-blue-outline" data-nav="home" data-i18n="browseMovies">Browse Movies</button>
       </div>
 
-      <!-- Browser Storage Capability & Limitation Note -->
       <aside class="storage-note" id="storage-note">
-        <strong>Private Offline Storage:</strong> Downloads are saved inside your browser's origin-private <code>IndexedDB</code> storage so completed titles play offline inside CO3XMOVIES. Browser limitations apply: storage depends on your browser's origin quota, is cleared if site data is wiped or in Private/Incognito mode, and requires streams delivered via the local proxy.
+        <strong data-i18n="storageNoteTitle">Private Offline Storage:</strong> Downloads are saved inside your browser's origin-private <code>IndexedDB</code> storage so completed titles play offline inside COX MOVIES.
       </aside>
     </section>
 
     <!-- ============================================================
-         VIEW 7: WATCHLIST
+         VIEW 7: PROFILE (WATCHLIST, HISTORY, & COMPLETE SETTINGS)
          ============================================================ -->
-    <section class="page-view" id="view-watchlist" aria-label="Watchlist">
-      <div class="page-header">
-        <div>
-          <h1 class="page-title">Watchlist</h1>
-          <p class="page-subtitle" id="watchlist-subtitle">Your saved movies and web series</p>
+    <section class="page-view" id="view-profile" aria-label="Profile and Settings">
+      <!-- Profile Hero Banner -->
+      <div class="profile-hero-card">
+        <div class="profile-hero-left">
+          <button type="button" class="profile-avatar-lg" id="profile-avatar-btn" aria-label="Change Avatar">
+            <span id="profile-avatar-initials">CV</span>
+          </button>
+          <div class="profile-identity">
+            <div class="profile-name-row">
+              <h1 class="profile-username" id="profile-username">COX Viewer</h1>
+              <button type="button" class="btn btn-dark btn-sm" id="profile-edit-btn" data-i18n="editProfile">Edit Profile</button>
+            </div>
+            <p class="profile-sub" id="profile-meta-sub">COX MOVIES • Web v2.3.0</p>
+          </div>
         </div>
-        <button type="button" class="btn btn-dark btn-sm" id="watchlist-clear-btn" hidden>Clear All</button>
+
+        <div class="profile-stats-grid">
+          <button type="button" class="profile-stat-card" data-profile-jump="watchlist">
+            <span class="profile-stat-val" id="profile-stat-watchlist">0</span>
+            <span class="profile-stat-lbl" data-i18n="statWatchlist">Watchlist</span>
+          </button>
+          <button type="button" class="profile-stat-card" data-profile-jump="history">
+            <span class="profile-stat-val" id="profile-stat-watched">0</span>
+            <span class="profile-stat-lbl" data-i18n="statWatched">Watched</span>
+          </button>
+          <button type="button" class="profile-stat-card" id="profile-stat-storage-btn">
+            <span class="profile-stat-val text-blue" id="profile-stat-storage">0 B</span>
+            <span class="profile-stat-lbl" data-i18n="statStorage">Downloaded</span>
+          </button>
+        </div>
       </div>
 
-      <div class="poster-grid" id="grid-watchlist"></div>
+      <!-- Profile Tabs: Watchlist | History | Settings -->
+      <div class="profile-tabs" role="tablist" aria-label="Profile sections">
+        <button type="button" class="profile-tab active" data-profile-tab="watchlist" role="tab" aria-selected="true">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+          <span data-i18n="tabWatchlist">Watchlist</span>
+        </button>
+        <button type="button" class="profile-tab" data-profile-tab="history" role="tab" aria-selected="false">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+          <span data-i18n="tabHistory">History</span>
+        </button>
+        <button type="button" class="profile-tab" data-profile-tab="settings" role="tab" aria-selected="false">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51.23.1.48.14.73.14H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span data-i18n="tabSettings">Settings</span>
+        </button>
+      </div>
 
-      <div class="empty-state" id="watchlist-empty" hidden>
-        <p class="empty-title">Your watchlist is empty</p>
-        <p class="empty-text">Save movies or web series from any page to keep them ready here.</p>
-        <button type="button" class="btn btn-yellow-outline" data-nav="home">Explore Movies</button>
+      <!-- TAB 1: WATCHLIST -->
+      <div class="profile-panel active" id="profile-panel-watchlist">
+        <div class="panel-top-row">
+          <p class="page-subtitle" id="watchlist-subtitle">Your saved movies and web series</p>
+          <button type="button" class="btn btn-dark btn-sm" id="watchlist-clear-btn" hidden data-i18n="clearAll">Clear All</button>
+        </div>
+        <div class="poster-grid" id="grid-watchlist"></div>
+        <div class="empty-state" id="watchlist-empty" hidden>
+          <p class="empty-title" data-i18n="watchlistEmptyTitle">Your watchlist is empty</p>
+          <p class="empty-text" data-i18n="watchlistEmptyText">Save movies or web series to keep them ready to watch anytime.</p>
+          <button type="button" class="btn btn-primary" data-nav="home" data-i18n="browseMovies">Browse Movies</button>
+        </div>
+      </div>
+
+      <!-- TAB 2: HISTORY -->
+      <div class="profile-panel" id="profile-panel-history" hidden>
+        <div class="panel-top-row">
+          <p class="page-subtitle" id="history-subtitle">Recently played titles</p>
+          <button type="button" class="btn btn-dark btn-sm" id="history-clear-btn" hidden data-i18n="clearAll">Clear All</button>
+        </div>
+        <div class="poster-grid" id="grid-history"></div>
+        <div class="empty-state" id="history-empty" hidden>
+          <p class="empty-title" data-i18n="historyEmptyTitle">No watch history yet</p>
+          <p class="empty-text" data-i18n="historyEmptyText">Movies and web series you play will appear here for quick resume.</p>
+          <button type="button" class="btn btn-primary" data-nav="home" data-i18n="browseMovies">Browse Movies</button>
+        </div>
+      </div>
+
+      <!-- TAB 3: COMPLETE DARK NAVY SETTINGS -->
+      <div class="profile-panel" id="profile-panel-settings" hidden>
+        <div class="settings-grid">
+
+          <!-- Card 1: Parental Controls -->
+          <article class="settings-card">
+            <header class="settings-card-head">
+              <span class="settings-card-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              </span>
+              <div>
+                <h2 class="settings-card-title" data-i18n="secParental">Parental Controls</h2>
+                <p class="settings-card-sub" data-i18n="secParentalSub">Manage family safety and age-based catalog filtering</p>
+              </div>
+            </header>
+
+            <div class="setting-row">
+              <div class="setting-copy">
+                <strong data-i18n="familySafeMode">Family Safe Mode</strong>
+                <span data-i18n="familySafeDesc">Hide adult and mature-labeled titles across Home, Search, and Catalog</span>
+              </div>
+              <label class="blue-switch" aria-label="Family Safe Mode">
+                <input type="checkbox" id="set-family-safe">
+                <span class="blue-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-row setting-row-stack">
+              <div class="setting-copy">
+                <strong data-i18n="contentRestriction">Age Restriction</strong>
+                <span data-i18n="contentRestrictionDesc">Filter visible titles based on content rating keywords</span>
+              </div>
+              <div class="seg-group" id="set-age-rating">
+                <button type="button" class="seg-btn" data-age="U" data-i18n="ageAll">All Ages (U)</button>
+                <button type="button" class="seg-btn" data-age="13+" data-i18n="age13">13+</button>
+                <button type="button" class="seg-btn" data-age="16+" data-i18n="age16">16+</button>
+                <button type="button" class="seg-btn active" data-age="18+" data-i18n="age18">18+ / All</button>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card 2: Playback & App Preferences -->
+          <article class="settings-card">
+            <header class="settings-card-head">
+              <span class="settings-card-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              </span>
+              <div>
+                <h2 class="settings-card-title" data-i18n="secPlayback">Playback &amp; App Preferences</h2>
+                <p class="settings-card-sub" data-i18n="secPlaybackSub">Control video streaming, quality, subtitles, and downloads</p>
+              </div>
+            </header>
+
+            <div class="setting-row">
+              <div class="setting-copy">
+                <strong data-i18n="autoPlayNext">Auto-Play Next Episode</strong>
+                <span data-i18n="autoPlayNextDesc">Automatically queue the next episode when the current one finishes</span>
+              </div>
+              <label class="blue-switch" aria-label="Auto-Play Next Episode">
+                <input type="checkbox" id="set-autoplay-next" checked>
+                <span class="blue-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-row setting-row-stack">
+              <div class="setting-copy">
+                <strong data-i18n="preferredQuality">Preferred Video Quality</strong>
+                <span data-i18n="preferredQualityDesc">Default streaming resolution for HLS playback</span>
+              </div>
+              <div class="seg-group" id="set-video-quality">
+                <button type="button" class="seg-btn active" data-quality="auto" data-i18n="qualityAuto">Auto</button>
+                <button type="button" class="seg-btn" data-quality="1080">1080p</button>
+                <button type="button" class="seg-btn" data-quality="720">720p</button>
+                <button type="button" class="seg-btn" data-quality="480">480p</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-copy">
+                <strong data-i18n="wifiOnlyDownload">Download on Wi-Fi Only</strong>
+                <span data-i18n="wifiOnlyDownloadDesc">Warn or pause downloads when on a cellular network connection</span>
+              </div>
+              <label class="blue-switch" aria-label="Download on Wi-Fi Only">
+                <input type="checkbox" id="set-wifi-only">
+                <span class="blue-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="setting-row setting-row-stack">
+              <div class="setting-copy">
+                <strong data-i18n="subtitlePrefs">Subtitle Preferences</strong>
+                <span data-i18n="subtitlePrefsDesc">Default caption setting when opening the video player</span>
+              </div>
+              <div class="seg-group" id="set-subtitle-pref">
+                <button type="button" class="seg-btn active" data-sub-pref="off" data-i18n="subOff">Off</button>
+                <button type="button" class="seg-btn" data-sub-pref="en" data-i18n="subEn">English (CC)</button>
+              </div>
+            </div>
+
+            <div class="setting-row setting-row-stack">
+              <div class="setting-copy">
+                <strong data-i18n="defaultSpeed">Default Playback Speed</strong>
+                <span data-i18n="defaultSpeedDesc">Preferred starting speed in the built-in video player</span>
+              </div>
+              <div class="seg-group" id="set-playback-speed">
+                <button type="button" class="seg-btn" data-speed-pref="0.5">0.5x</button>
+                <button type="button" class="seg-btn" data-speed-pref="0.75">0.75x</button>
+                <button type="button" class="seg-btn active" data-speed-pref="1">1x</button>
+                <button type="button" class="seg-btn" data-speed-pref="1.25">1.25x</button>
+                <button type="button" class="seg-btn" data-speed-pref="1.5">1.5x</button>
+                <button type="button" class="seg-btn" data-speed-pref="2">2x</button>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card 3: Appearance & Notifications -->
+          <article class="settings-card">
+            <header class="settings-card-head">
+              <span class="settings-card-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+              </span>
+              <div>
+                <h2 class="settings-card-title" data-i18n="secAppearance">Appearance &amp; Notifications</h2>
+                <p class="settings-card-sub" data-i18n="secAppearanceSub">Personalize app theme and alerts</p>
+              </div>
+            </header>
+
+            <div class="setting-row setting-row-stack">
+              <div class="setting-copy">
+                <strong data-i18n="themeLabel">App Theme</strong>
+                <span data-i18n="themeDesc">Switch between Dark navy, Light, or follow System appearance</span>
+              </div>
+              <div class="seg-group" id="set-theme">
+                <button type="button" class="seg-btn active" data-theme-pref="dark" data-i18n="themeDark">Dark</button>
+                <button type="button" class="seg-btn" data-theme-pref="light" data-i18n="themeLight">Light</button>
+                <button type="button" class="seg-btn" data-theme-pref="system" data-i18n="themeSystem">System</button>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-copy">
+                <strong data-i18n="notificationsLabel">Notifications</strong>
+                <span data-i18n="notificationsDesc">Enable browser update and download completion alerts</span>
+              </div>
+              <label class="blue-switch" aria-label="Notifications">
+                <input type="checkbox" id="set-notifications">
+                <span class="blue-switch-slider"></span>
+              </label>
+            </div>
+          </article>
+
+          <!-- Card 4: Language Settings (Full App Translation) -->
+          <article class="settings-card">
+            <header class="settings-card-head">
+              <span class="settings-card-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+              </span>
+              <div>
+                <h2 class="settings-card-title" data-i18n="secLanguage">Language Settings</h2>
+                <p class="settings-card-sub" data-i18n="secLanguageSub">Translate the entire COX MOVIES interface immediately</p>
+              </div>
+            </header>
+
+            <div class="lang-grid" id="set-language-grid">
+              <button type="button" class="lang-chip active" data-lang="en"><strong>English</strong><span>English</span></button>
+              <button type="button" class="lang-chip" data-lang="hi"><strong>हिन्दी</strong><span>Hindi</span></button>
+              <button type="button" class="lang-chip" data-lang="ta"><strong>தமிழ்</strong><span>Tamil</span></button>
+              <button type="button" class="lang-chip" data-lang="te"><strong>తెలుగు</strong><span>Telugu</span></button>
+              <button type="button" class="lang-chip" data-lang="ml"><strong>മലയാളം</strong><span>Malayalam</span></button>
+              <button type="button" class="lang-chip" data-lang="kn"><strong>ಕನ್ನಡ</strong><span>Kannada</span></button>
+              <button type="button" class="lang-chip" data-lang="bn"><strong>বাংলা</strong><span>Bengali</span></button>
+            </div>
+          </article>
+
+          <!-- Card 5: App Management -->
+          <article class="settings-card">
+            <header class="settings-card-head">
+              <span class="settings-card-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              </span>
+              <div>
+                <h2 class="settings-card-title" data-i18n="secManagement">App Management</h2>
+                <p class="settings-card-sub" data-i18n="secManagementSub">Manage cache, local history, and app version updates</p>
+              </div>
+            </header>
+
+            <button type="button" class="setting-action-row" id="act-clear-cache">
+              <div class="setting-copy">
+                <strong data-i18n="clearCache">Clear App Cache</strong>
+                <span data-i18n="clearCacheDesc">Remove cached API responses and poster lookups</span>
+              </div>
+              <span class="setting-chevron">›</span>
+            </button>
+
+            <button type="button" class="setting-action-row" id="act-clear-search">
+              <div class="setting-copy">
+                <strong data-i18n="clearSearchHistory">Clear Search History</strong>
+                <span data-i18n="clearSearchHistoryDesc">Delete all saved recent search queries</span>
+              </div>
+              <span class="setting-chevron">›</span>
+            </button>
+
+            <button type="button" class="setting-action-row" id="act-clear-history">
+              <div class="setting-copy">
+                <strong data-i18n="clearWatchHistory">Clear Watch History</strong>
+                <span data-i18n="clearWatchHistoryDesc">Delete watched titles and playback resume points</span>
+              </div>
+              <span class="setting-chevron">›</span>
+            </button>
+
+            <button type="button" class="setting-action-row" id="act-check-updates">
+              <div class="setting-copy">
+                <strong data-i18n="checkUpdates">Check for Updates</strong>
+                <span id="update-status-desc" data-i18n="checkUpdatesDesc">Verify live backend status and Android APK release</span>
+              </div>
+              <span class="setting-chevron">›</span>
+            </button>
+
+            <div class="setting-row">
+              <div class="setting-copy">
+                <strong data-i18n="currentVersion">Current App Version</strong>
+                <span data-i18n="currentVersionVal">Web v2.3.0 • Android APK v2.2.0</span>
+              </div>
+              <span class="version-pill">v2.3.0</span>
+            </div>
+          </article>
+
+          <!-- Card 6: Community & Support -->
+          <article class="settings-card">
+            <header class="settings-card-head">
+              <span class="settings-card-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              </span>
+              <div>
+                <h2 class="settings-card-title" data-i18n="secCommunity">Community &amp; Support</h2>
+                <p class="settings-card-sub" data-i18n="secCommunitySub">Official links, policies, and application details</p>
+              </div>
+            </header>
+
+            <button type="button" class="setting-action-row" id="act-telegram">
+              <div class="setting-copy">
+                <strong data-i18n="telegramCommunity">Telegram Community</strong>
+                <span data-i18n="telegramDesc">Not configured yet — add your official channel URL</span>
+              </div>
+              <span class="status-tag-muted" data-i18n="unconfiguredTag">Not Configured</span>
+            </button>
+
+            <button type="button" class="setting-action-row" id="act-support">
+              <div class="setting-copy">
+                <strong data-i18n="contactSupport">Contact Support</strong>
+                <span data-i18n="supportDesc">Not configured yet — add your support email or URL</span>
+              </div>
+              <span class="status-tag-muted" data-i18n="unconfiguredTag">Not Configured</span>
+            </button>
+
+            <button type="button" class="setting-action-row" id="act-privacy">
+              <div class="setting-copy">
+                <strong data-i18n="privacyPolicy">Privacy Policy</strong>
+                <span data-i18n="privacyDesc">How local storage and preferences work on your device</span>
+              </div>
+              <span class="setting-chevron">›</span>
+            </button>
+
+            <button type="button" class="setting-action-row" id="act-terms">
+              <div class="setting-copy">
+                <strong data-i18n="termsConditions">Terms &amp; Conditions</strong>
+                <span data-i18n="termsDesc">Usage rules and authorized streaming notice</span>
+              </div>
+              <span class="setting-chevron">›</span>
+            </button>
+
+            <button type="button" class="setting-action-row" id="act-about">
+              <div class="setting-copy">
+                <strong data-i18n="aboutApp">About COX MOVIES</strong>
+                <span data-i18n="aboutDesc">App architecture, version, and streaming information</span>
+              </div>
+              <span class="setting-chevron">›</span>
+            </button>
+          </article>
+
+          <!-- Card 7: User Account Settings -->
+          <article class="settings-card">
+            <header class="settings-card-head">
+              <span class="settings-card-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+              </span>
+              <div>
+                <h2 class="settings-card-title" data-i18n="secAccount">User Account Settings</h2>
+                <p class="settings-card-sub" data-i18n="secAccountSub">Local profile customization and session management</p>
+              </div>
+            </header>
+
+            <button type="button" class="setting-action-row" id="act-edit-profile">
+              <div class="setting-copy">
+                <strong data-i18n="editProfile">Edit Profile</strong>
+                <span id="acc-username-sub">COX Viewer</span>
+              </div>
+              <span class="setting-chevron">›</span>
+            </button>
+
+            <button type="button" class="setting-action-row" id="act-change-username">
+              <div class="setting-copy">
+                <strong data-i18n="changeUsername">Change Username</strong>
+                <span data-i18n="changeUsernameDesc">Update the display name shown on your profile</span>
+              </div>
+              <span class="setting-chevron">›</span>
+            </button>
+
+            <button type="button" class="setting-action-row" id="act-change-avatar">
+              <div class="setting-copy">
+                <strong data-i18n="profileAvatar">Profile Avatar</strong>
+                <span data-i18n="profileAvatarDesc">Pick a color avatar preset for your profile</span>
+              </div>
+              <span class="setting-chevron">›</span>
+            </button>
+
+            <button type="button" class="setting-action-row" id="act-account-prefs">
+              <div class="setting-copy">
+                <strong data-i18n="accountPrefs">Account Preferences</strong>
+                <span data-i18n="accountPrefsDesc">View local browser storage usage &amp; watchlist controls</span>
+              </div>
+              <span class="setting-chevron">›</span>
+            </button>
+
+            <button type="button" class="setting-action-row is-danger" id="act-logout">
+              <div class="setting-copy">
+                <strong data-i18n="logout">Logout</strong>
+                <span data-i18n="logoutDesc">Sign out of this local profile session</span>
+              </div>
+              <span class="setting-chevron">›</span>
+            </button>
+          </article>
+
+        </div>
       </div>
     </section>
 
   </main>
 
   <!-- ============================================================
-       BUILT-IN HTML5 VIDEO PLAYER MODAL (SINGLE HDHUB4U SERVER)
+       BUILT-IN HTML5 VIDEO PLAYER MODAL (FULL-SCREEN THEATRE UI)
        ============================================================ -->
   <div class="player-modal is-controls-visible" id="player-modal" role="dialog" aria-modal="true" aria-label="Video Player" hidden>
     <div class="player-stage" id="player-stage">
@@ -564,10 +1003,8 @@
         <track id="player-vtt-track" kind="subtitles" srclang="en" label="English" default>
       </video>
 
-      <!-- Full-stage soft gradient scrim when controls are visible -->
       <div class="player-scrim" aria-hidden="true"></div>
 
-      <!-- Floating Top Bar -->
       <div class="player-header">
         <div class="player-header-left">
           <button type="button" class="player-back-btn" id="player-close-btn" title="Back / Close (Esc)" aria-label="Close Player">
@@ -579,45 +1016,38 @@
               <span class="player-badge" id="player-quality-badge" hidden>HD</span>
             </div>
             <div class="player-sub-line">
-              <span class="player-subtitle" id="player-subtitle">CO3XMOVIES</span>
+              <span class="player-subtitle" id="player-subtitle">COX MOVIES</span>
               <span class="player-server-tag" id="player-server-tag" hidden></span>
             </div>
           </div>
         </div>
 
         <div class="player-header-actions">
-          <!-- Playback Speed Option -->
           <button type="button" class="player-top-pill" id="player-speed-btn" title="Playback Speed (< / >)" aria-label="Playback Speed" aria-expanded="false">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
             <span id="player-speed-label">1x</span>
           </button>
 
-          <!-- Video Quality Option (Auto / 1080p / 720p / 480p) -->
           <button type="button" class="player-top-pill" id="player-quality-btn" title="Video Quality" aria-label="Video Quality" aria-expanded="false">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>
             <span id="player-quality-label">Auto</span>
           </button>
 
-          <!-- Fullscreen Toggle -->
           <button type="button" class="player-top-btn" id="player-fullscreen-btn" title="Fullscreen (F)" aria-label="Toggle Fullscreen">
             <svg id="player-fs-icon" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="14 8 17 8 17 11"/><line x1="13" y1="12" x2="17" y2="8"/><polyline points="10 16 7 16 7 13"/><line x1="11" y1="12" x2="7" y2="16"/></svg>
           </button>
 
-          <!-- Cast Option -->
           <button type="button" class="player-top-btn" id="player-cast-btn" title="Cast to TV / Device" aria-label="Cast video">
             <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a9 9 0 0 1 8 8"/><path d="M2 16a5 5 0 0 1 4 4"/><line x1="2" y1="20" x2="2.01" y2="20"/></svg>
           </button>
 
-          <!-- Picture-in-Picture Option -->
           <button type="button" class="player-top-btn" id="player-pip-btn" title="Picture in Picture" aria-label="Picture in Picture">
             <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="15" rx="2"/><rect x="12" y="11" width="7" height="5" rx="1" fill="currentColor" stroke="none"/><path d="M7 8l3 3M10 8H7v3"/></svg>
           </button>
         </div>
       </div>
 
-      <!-- Center Layer: Left Brightness Slider | Center Skip/Play/Skip | Right Volume Slider -->
       <div class="player-middle-chrome" id="player-middle-chrome">
-        <!-- Left Vertical Brightness Bar -->
         <div class="player-vslider-box player-vslider-left" id="player-brightness-box" aria-label="Brightness">
           <button type="button" class="player-vslider-icon" id="player-brightness-reset" title="Reset Brightness (100%)" aria-label="Brightness">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
@@ -629,7 +1059,6 @@
           </div>
         </div>
 
-        <!-- Dead-Center Play/Pause + +/-10s Buttons -->
         <div class="player-center-transport">
           <button type="button" class="player-skip-circle" id="player-back10-btn" title="Rewind 10s (Left / J)" aria-label="Rewind 10 seconds">
             <svg viewBox="0 0 48 48" width="46" height="46" fill="none" aria-hidden="true">
@@ -652,7 +1081,6 @@
           </button>
         </div>
 
-        <!-- Right Vertical Volume Bar -->
         <div class="player-vslider-box player-vslider-right" id="player-volume-box" aria-label="Volume">
           <button type="button" class="player-vslider-icon" id="player-mute-btn" title="Mute (M)" aria-label="Mute or Unmute">
             <svg id="player-vol-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -669,43 +1097,37 @@
         </div>
       </div>
 
-      <!-- Instant Seek / Speed / Brightness / Volume Feedback Pill -->
       <div class="player-seek-feedback" id="player-seek-feedback" hidden></div>
 
-      <!-- Resume Playback Notification Pill -->
       <div class="player-resume-chip" id="player-resume-chip" hidden>
         <span id="player-resume-text">Resumed from 00:00</span>
         <button type="button" class="player-chip-btn" id="player-restart-btn">Start Over</button>
       </div>
 
-      <!-- Next Episode Auto-Advance Card (Web Series) -->
       <div class="player-upnext" id="player-upnext" hidden>
         <div class="player-upnext-meta">
           <span class="player-upnext-label">Up Next</span>
           <strong class="player-upnext-title" id="player-upnext-title">Episode 2</strong>
         </div>
         <div class="player-upnext-actions">
-          <button type="button" class="btn btn-red btn-sm" id="player-upnext-play-btn">Play Now</button>
+          <button type="button" class="btn btn-primary btn-sm" id="player-upnext-play-btn">Play Now</button>
           <button type="button" class="btn btn-dark btn-sm" id="player-upnext-cancel-btn">Cancel</button>
         </div>
       </div>
 
-      <!-- Loading / Smooth Buffering Indicator -->
       <div class="player-overlay" id="player-loading" hidden>
         <div class="spinner-lg"></div>
         <p id="player-loading-text">Loading stream...</p>
       </div>
 
-      <!-- Error State -->
       <div class="player-overlay" id="player-error" hidden>
         <p class="player-error-title" id="player-error-text">Unable to play this stream.</p>
         <div class="player-error-actions">
-          <button type="button" class="btn btn-red btn-sm" id="player-retry-btn">Retry</button>
+          <button type="button" class="btn btn-primary btn-sm" id="player-retry-btn">Retry</button>
           <button type="button" class="btn btn-dark btn-sm" id="player-close-err-btn">Close</button>
         </div>
       </div>
 
-      <!-- Screen Lock Pill -->
       <div class="player-unlock-wrap" id="player-unlock-wrap" hidden>
         <button type="button" class="player-unlock-pill" id="player-unlock-btn" aria-label="Unlock Screen Controls">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
@@ -713,7 +1135,6 @@
         </button>
       </div>
 
-      <!-- Popover: Playback Speed -->
       <div class="player-popover" id="player-speed-menu" role="menu" aria-label="Playback Speed" hidden>
         <div class="player-popover-head">
           <span>Playback Speed</span>
@@ -729,7 +1150,6 @@
         </div>
       </div>
 
-      <!-- Popover: Video Quality (480p, 720p, 1080p, Auto) -->
       <div class="player-popover" id="player-quality-menu" role="menu" aria-label="Video Quality" hidden>
         <div class="player-popover-head">
           <span>Video Quality</span>
@@ -738,7 +1158,6 @@
         <div class="player-popover-list" id="player-quality-list"></div>
       </div>
 
-      <!-- Popover: Audio & Subtitles Settings -->
       <div class="player-popover player-popover-wide" id="player-audio-sub-menu" role="dialog" aria-label="Audio and Subtitles" hidden>
         <div class="player-popover-head">
           <span>Audio &amp; Subtitles</span>
@@ -761,7 +1180,6 @@
         <input type="file" id="player-sub-file" accept=".vtt,.srt" hidden>
       </div>
 
-      <!-- Popover Drawer: Episode Selector (Web Series) -->
       <div class="player-popover player-popover-wide" id="player-episodes-menu" role="dialog" aria-label="Select Episode" hidden>
         <div class="player-popover-head">
           <span>Select Episode</span>
@@ -770,7 +1188,6 @@
         <div class="player-popover-list player-episodes-list" id="player-episodes-list"></div>
       </div>
 
-      <!-- Floating Bottom Overlay Controls -->
       <div class="player-controls">
         <div class="player-time-labels">
           <span class="player-time" id="player-time-cur">00:00</span>
@@ -823,36 +1240,82 @@
     </div>
   </div>
 
-  <!-- Bottom Navigation Bar (Search Icon + Page Tabs) -->
+  <!-- Edit Profile Modal -->
+  <div class="modal-backdrop" id="profile-edit-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="profile-edit-title">
+      <div class="modal-head">
+        <h3 id="profile-edit-title" data-i18n="editProfile">Edit Profile</h3>
+        <button type="button" class="modal-close" id="profile-edit-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-form-stack">
+        <label class="field-label" for="profile-name-input" data-i18n="usernameLabel">Display Username</label>
+        <input type="text" id="profile-name-input" class="modal-input" maxlength="28" placeholder="COX Viewer">
+        <span class="field-label" data-i18n="chooseAvatar">Choose Avatar Style</span>
+        <div class="avatar-preset-row" id="avatar-preset-row">
+          <button type="button" class="avatar-preset active" data-avatar="blue" style="background:linear-gradient(135deg,#2563eb,#0ea5e9)">B</button>
+          <button type="button" class="avatar-preset" data-avatar="indigo" style="background:linear-gradient(135deg,#4f46e5,#2563eb)">I</button>
+          <button type="button" class="avatar-preset" data-avatar="emerald" style="background:linear-gradient(135deg,#059669,#14b8a6)">E</button>
+          <button type="button" class="avatar-preset" data-avatar="violet" style="background:linear-gradient(135deg,#7c3aed,#ec4899)">V</button>
+          <button type="button" class="avatar-preset" data-avatar="slate" style="background:linear-gradient(135deg,#334155,#0f172a)">S</button>
+        </div>
+        <div class="modal-actions-row">
+          <button type="button" class="btn btn-dark" id="profile-edit-cancel" data-i18n="cancel">Cancel</button>
+          <button type="button" class="btn btn-primary" id="profile-edit-save" data-i18n="save">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirmation Modal -->
+  <div class="modal-backdrop" id="confirm-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+      <div class="modal-head">
+        <h3 id="confirm-modal-title">Confirm</h3>
+        <button type="button" class="modal-close" id="confirm-modal-close" aria-label="Close">&times;</button>
+      </div>
+      <p class="modal-sub" id="confirm-modal-msg"></p>
+      <div class="modal-actions-row">
+        <button type="button" class="btn btn-dark" id="confirm-modal-cancel" data-i18n="cancel">Cancel</button>
+        <button type="button" class="btn btn-danger" id="confirm-modal-ok" data-i18n="confirm">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Info Modal (Privacy / Terms / About / Account Prefs) -->
+  <div class="modal-backdrop" id="info-modal" hidden>
+    <div class="modal-card modal-card-lg" role="dialog" aria-modal="true" aria-labelledby="info-modal-title">
+      <div class="modal-head">
+        <h3 id="info-modal-title">Info</h3>
+        <button type="button" class="modal-close" id="info-modal-close" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body-text" id="info-modal-body"></div>
+      <div class="modal-actions-row" id="info-modal-actions">
+        <button type="button" class="btn btn-primary" id="info-modal-ok" data-i18n="close">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Fixed 5-Tab Bottom Navigation Bar (Blue Highlight Active State) -->
   <nav class="mobile-bottom-nav" id="mobile-bottom-nav" aria-label="Bottom Navigation">
     <button type="button" class="bottom-btn active" data-page="home">
       <svg class="bottom-btn-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1V9.5z"/>
       </svg>
-      <span>Home</span>
-    </button>
-    <button type="button" class="bottom-btn" data-page="movies">
-      <svg class="bottom-btn-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <rect x="3" y="3" width="7" height="7" rx="1.5"/>
-        <rect x="14" y="3" width="7" height="7" rx="1.5"/>
-        <rect x="3" y="14" width="7" height="7" rx="1.5"/>
-        <rect x="14" y="14" width="7" height="7" rx="1.5"/>
-      </svg>
-      <span>Movies</span>
+      <span data-i18n="navHome">Home</span>
     </button>
     <button type="button" class="bottom-btn bottom-search-btn" id="bottom-search-btn" data-page="search" aria-label="Open Fullscreen Search">
-      <svg class="bottom-btn-icon" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <svg class="bottom-btn-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <circle cx="11" cy="11" r="7.5"></circle>
         <line x1="20" y1="20" x2="16.5" y2="16.5"></line>
       </svg>
-      <span>Search</span>
+      <span data-i18n="navSearch">Search</span>
     </button>
     <button type="button" class="bottom-btn" data-page="series">
       <svg class="bottom-btn-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <rect x="2" y="7" width="20" height="14" rx="2"/>
         <polyline points="17 2 12 7 7 2"/>
       </svg>
-      <span>Series</span>
+      <span data-i18n="navLiveTv">Live TV</span>
     </button>
     <button type="button" class="bottom-btn" data-page="downloads">
       <svg class="bottom-btn-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -860,7 +1323,14 @@
         <polyline points="7 10 12 15 17 10"/>
         <line x1="12" y1="15" x2="12" y2="3"/>
       </svg>
-      <span>Downloads</span>
+      <span data-i18n="navDownloads">Downloads</span>
+    </button>
+    <button type="button" class="bottom-btn" data-page="profile">
+      <svg class="bottom-btn-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
+        <circle cx="12" cy="7" r="4"/>
+      </svg>
+      <span data-i18n="navProfile">Profile</span>
     </button>
   </nav>
 
@@ -868,6 +1338,7 @@
   <div class="toast-container" id="toast-container" aria-live="polite"></div>
 
   <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.8/dist/hls.min.js" defer></script>
+  <script src="i18n.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 

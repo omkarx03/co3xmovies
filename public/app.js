@@ -17,16 +17,30 @@
   const BRIGHTNESS_KEY = 'co3x_player_brightness';
   const SPEED_KEY = 'co3x_player_speed';
   const PROGRESS_KEY = 'co3x_playback_progress_v1';
+  const SETTINGS_KEY = 'co3x_settings_v1';
+  const PROFILE_KEY = 'co3x_profile_v1';
+  const WATCH_HISTORY_KEY = 'co3x_watch_history_v1';
+  const SEARCH_HISTORY_KEY = 'co3x_search_history_v1';
+
+  const t = (key, vars = null) => (window.CO3X_I18N ? window.CO3X_I18N.t(key, vars) : key);
+
+  const AVATAR_GRADIENTS = {
+    blue: 'linear-gradient(135deg,#2563eb,#0ea5e9)',
+    indigo: 'linear-gradient(135deg,#4f46e5,#2563eb)',
+    emerald: 'linear-gradient(135deg,#059669,#14b8a6)',
+    violet: 'linear-gradient(135deg,#7c3aed,#ec4899)',
+    slate: 'linear-gradient(135deg,#334155,#0f172a)'
+  };
 
   // Inline SVG placeholder for missing/broken posters (zero external requests)
   const POSTER_FALLBACK =
     'data:image/svg+xml;charset=utf-8,' +
     encodeURIComponent(
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 450">' +
-        '<rect width="300" height="450" fill="#141005"/>' +
-        '<rect x="12" y="12" width="276" height="426" rx="10" fill="none" stroke="#facc15" stroke-opacity="0.25"/>' +
-        '<text x="150" y="218" text-anchor="middle" fill="#facc15" font-family="system-ui,sans-serif" font-weight="800" font-size="24">CO3X</text>' +
-        '<text x="150" y="246" text-anchor="middle" fill="#9ca3af" font-family="system-ui,sans-serif" font-size="13">NO POSTER</text>' +
+        '<rect width="300" height="450" fill="#0f172a"/>' +
+        '<rect x="12" y="12" width="276" height="426" rx="10" fill="none" stroke="#3b82f6" stroke-opacity="0.35"/>' +
+        '<text x="150" y="218" text-anchor="middle" fill="#60a5fa" font-family="system-ui,sans-serif" font-weight="800" font-size="24">COX</text>' +
+        '<text x="150" y="246" text-anchor="middle" fill="#94a3b8" font-family="system-ui,sans-serif" font-size="13">NO POSTER</text>' +
       '</svg>'
     );
 
@@ -374,6 +388,9 @@
       poster,
       backdrop,
       year: year ? String(year) : '',
+      release_date: raw.release_date || raw.released || raw.date || raw.published_at || raw.added_at || '',
+      duration: raw.duration || raw.runtime || '',
+      genre: raw.genre || (Array.isArray(raw.genres) ? raw.genres.join(' • ') : ''),
       rating,
       audio,
       qualities,
@@ -403,6 +420,7 @@
   const state = {
     currentPage: 'home',
     previousPage: 'home',
+    profileTab: 'watchlist',
     moviesCat: 'all',
     moviesPage: 1,
     seriesCat: 'web-series',
@@ -414,10 +432,110 @@
     searchFilter: 'all',
     searchRawResults: [],
     searchBrowsePool: [],
+    trendingPool: [],
     searchReturnPage: 'home',
     dlFilter: 'all',
-    watchlist: loadWatchlist()
+    watchlist: loadWatchlist(),
+    watchHistory: loadJsonArray(WATCH_HISTORY_KEY),
+    searchHistory: loadJsonArray(SEARCH_HISTORY_KEY),
+    settings: loadSettings(),
+    profile: loadProfile()
   };
+
+  function loadJsonArray(key) {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(key) || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function loadSettings() {
+    const defaults = {
+      language: 'en',
+      theme: 'dark',
+      familySafeMode: false,
+      ageRating: '18+',
+      autoPlayNext: true,
+      preferredQuality: 'auto',
+      wifiOnlyDownload: false,
+      subtitlePref: 'off',
+      defaultSpeed: 1,
+      notifications: false
+    };
+    try {
+      const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+      return { ...defaults, ...(saved && typeof saved === 'object' ? saved : {}) };
+    } catch {
+      return defaults;
+    }
+  }
+
+  function saveSettings() {
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(state.settings)); } catch {}
+  }
+
+  function loadProfile() {
+    const defaults = { username: 'COX Viewer', avatar: 'blue', loggedIn: true };
+    try {
+      const saved = JSON.parse(localStorage.getItem(PROFILE_KEY) || '{}');
+      return { ...defaults, ...(saved && typeof saved === 'object' ? saved : {}) };
+    } catch {
+      return defaults;
+    }
+  }
+
+  function saveProfile() {
+    try { localStorage.setItem(PROFILE_KEY, JSON.stringify(state.profile)); } catch {}
+  }
+
+  function getReleaseSortValue(item) {
+    if (!item) return 0;
+    const rawDate = String(item.release_date || '').trim();
+    if (rawDate) {
+      const ts = Date.parse(rawDate);
+      if (!Number.isNaN(ts) && ts > 0) return ts;
+    }
+    const yrStr = String(item.year || '').match(/\b(19|20)\d{2}\b/)?.[0]
+      || String(item.full_title || item.title || '').match(/\b(19|20)\d{2}\b/)?.[0];
+    if (yrStr) {
+      return Date.UTC(parseInt(yrStr, 10), 0, 1);
+    }
+    return 0;
+  }
+
+  function sortByReleaseDateDesc(items) {
+    return (items || [])
+      .map((item, idx) => ({ item, idx, score: getReleaseSortValue(item) }))
+      .sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
+      .map((x) => x.item);
+  }
+
+  function passesParentalFilter(item) {
+    if (!item) return false;
+    const safe = Boolean(state.settings.familySafeMode);
+    const age = state.settings.ageRating || '18+';
+    if (!safe && age === '18+') return true;
+
+    const hay = `${item.title || ''} ${item.full_title || ''} ${item.caption || ''} ${item.slug || ''} ${item.genre || ''}`.toLowerCase();
+    const isAdult = /\b(18\+|xxx|erotic|softcore|adult\s*only|nc-17|ullu|kooku|altbalaji|brazzers|pornhub|uncut|bold\s*scene|a-rated|porn|sex\s*comedy)\b/i.test(hay);
+    if (isAdult) return false;
+
+    if (age === '16+') return true;
+    const is16Plus = /\b(rated\s*r|tv-ma|slasher|gore|nudity|extreme\s*violence)\b/i.test(hay);
+    if (is16Plus) return false;
+
+    if (age === 'U') {
+      const isMature = /\b(horror|crime|thriller|murder|gangster|mafia|psychopath|violent)\b/i.test(hay);
+      if (isMature) return false;
+    }
+    return true;
+  }
+
+  function filterCatalogItems(list) {
+    return (list || []).filter(passesParentalFilter);
+  }
 
   function loadWatchlist() {
     try {
@@ -469,9 +587,10 @@
     syncDetailWatchlistBtn();
     updateHeroWatchlistBtn();
     updateCardWatchlistButtons();
-    if (state.currentPage === 'watchlist') {
+    if (state.currentPage === 'profile' && state.profileTab === 'watchlist') {
       renderWatchlistPage();
     }
+    updateProfileStats();
     return added;
   }
 
@@ -492,8 +611,65 @@
     if (!badge) return;
     const count = state.watchlist.length;
     badge.textContent = String(count);
-    badge.hidden = count === 0;
+    const targetBadge = $('#nav-wl-badge');
+    if (targetBadge) {
+      targetBadge.textContent = String(count);
+      targetBadge.hidden = count === 0;
+    }
+    const statWl = $('#profile-stat-watchlist');
+    if (statWl) statWl.textContent = String(count);
   }
+
+  // Watch History & Search History Persistence
+  const WatchHistory = {
+    record(movie, epName = '') {
+      if (!movie) return;
+      const key = normalizeMovieKey(movie);
+      if (!key) return;
+      const entry = {
+        ...movie,
+        watchedAt: Date.now(),
+        lastEpisode: epName || ''
+      };
+      const next = [entry, ...state.watchHistory.filter((x) => normalizeMovieKey(x) !== key)].slice(0, 60);
+      state.watchHistory = next;
+      try { localStorage.setItem(WATCH_HISTORY_KEY, JSON.stringify(next)); } catch {}
+      updateProfileStats();
+      if (state.currentPage === 'profile' && state.profileTab === 'history') {
+        renderHistoryTab();
+      }
+    },
+
+    clear() {
+      state.watchHistory = [];
+      try {
+        localStorage.removeItem(WATCH_HISTORY_KEY);
+        localStorage.removeItem(PROGRESS_KEY);
+      } catch {}
+      updateProfileStats();
+      if (state.currentPage === 'profile' && state.profileTab === 'history') {
+        renderHistoryTab();
+      }
+    }
+  };
+
+  const SearchHistory = {
+    record(query) {
+      const clean = String(query || '').trim();
+      if (clean.length < 2) return;
+      const lower = clean.toLowerCase();
+      const next = [clean, ...state.searchHistory.filter((q) => String(q).toLowerCase() !== lower)].slice(0, 12);
+      state.searchHistory = next;
+      try { localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(next)); } catch {}
+      renderSearchDiscovery();
+    },
+
+    clear() {
+      state.searchHistory = [];
+      try { localStorage.removeItem(SEARCH_HISTORY_KEY); } catch {}
+      renderSearchDiscovery();
+    }
+  };
 
   // ========================================================================
   // PLAYBACK POSITION PERSISTENCE (SAVE & RESTORE LAST POSITION)
@@ -571,6 +747,10 @@
   // NAVIGATION & ROUTING
   // ========================================================================
   function showPage(pageName, updateHash = true) {
+    if (pageName === 'watchlist') {
+      openProfileTab('watchlist', updateHash);
+      return;
+    }
     if (state.currentPage !== pageName) {
       state.previousPage = state.currentPage;
       if (pageName === 'search' && state.currentPage !== 'search') {
@@ -580,7 +760,7 @@
     }
 
     if (updateHash && !['details', 'search'].includes(pageName)) {
-      const targetHash = `#${pageName}`;
+      const targetHash = pageName === 'profile' && state.profileTab === 'settings' ? '#settings' : `#${pageName}`;
       if (window.location.hash !== targetHash) {
         try { history.pushState({ page: pageName }, '', targetHash); } catch {}
       }
@@ -616,8 +796,9 @@
       loadSeriesCatalog(state.seriesCat, true);
     } else if (pageName === 'downloads') {
       DownloadEngine.renderDashboard();
-    } else if (pageName === 'watchlist') {
-      renderWatchlistPage();
+    } else if (pageName === 'profile') {
+      updateProfileStats();
+      setProfileTab(state.profileTab || 'watchlist');
     }
   }
 
@@ -652,7 +833,9 @@
     const primaryQuality = (movie.qualities && movie.qualities[0]) || 'HD';
     const languageText = (movie.audio && movie.audio.slice(0, 2).join(' • ')) || 'Multi Audio';
     const yearText = movie.year || 'New';
-    const typeLabel = movie.media_type === 'tv' ? 'Series' : 'Movie';
+    const typeLabel = movie.media_type === 'tv' ? t('series') : t('movie');
+    const genreLabel = movie.genre ? String(movie.genre).split(/[•,/]/)[0].trim() : '';
+    const subMeta = [yearText, genreLabel || typeLabel].filter(Boolean).join(' • ');
     const ratingBadge = movie.rating
       ? `<span class="card-rating-badge">★ ${escapeHtml(movie.rating)}</span>`
       : '';
@@ -662,7 +845,7 @@
       ? Math.min(96, Math.max(0, Math.round((prog.time / prog.duration) * 100)))
       : 0;
     const progBarHtml = progPct >= 2
-      ? `<div class="card-progress-track" title="Resume from ${escapeHtml(formatTime(prog.time))}"><div class="card-progress-fill" style="width:${progPct}%"></div></div>`
+      ? `<div class="card-progress-track" title="${escapeHtml(t('resumeAt', { time: formatTime(prog.time) }))}"><div class="card-progress-fill" style="width:${progPct}%"></div></div>`
       : '';
 
     card.innerHTML = `
@@ -675,13 +858,13 @@
           <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
         </div>
         <span class="card-lang-overlay" title="${escapeHtml(languageText)}">${escapeHtml(languageText)}</span>
-        <button type="button" class="card-wl-btn ${saved ? 'saved' : ''}" title="${saved ? 'In Watchlist' : 'Add to Watchlist'}" aria-label="Toggle Watchlist">${saved ? '✓' : '+'}</button>
+        <button type="button" class="card-wl-btn ${saved ? 'saved' : ''}" title="${escapeHtml(saved ? t('inWatchlist') : t('addWatchlist'))}" aria-label="Toggle Watchlist">${saved ? '✓' : '+'}</button>
         ${progBarHtml}
       </div>
       <div class="card-body">
         <h3 class="card-title">${escapeHtml(movie.title)}</h3>
         <div class="card-meta-line">
-          <span>${escapeHtml(yearText)} • ${escapeHtml(typeLabel)}</span>
+          <span>${escapeHtml(subMeta)}</span>
           <span class="card-q-chip">${escapeHtml(primaryQuality)}</span>
         </div>
       </div>
@@ -711,7 +894,8 @@
     if (!container) return;
     if (!append) container.innerHTML = '';
 
-    if (!movies || movies.length === 0) {
+    const filtered = filterCatalogItems(movies || []);
+    if (filtered.length === 0) {
       if (!append) {
         const notice = document.createElement('div');
         notice.className = 'card-inline-error';
@@ -719,8 +903,8 @@
         if (onRetry) {
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = 'btn btn-yellow-outline btn-sm';
-          btn.textContent = 'Retry';
+          btn.className = 'btn btn-blue-outline btn-sm';
+          btn.textContent = t('retry');
           btn.addEventListener('click', onRetry);
           notice.appendChild(btn);
         }
@@ -730,7 +914,7 @@
     }
 
     const frag = document.createDocumentFragment();
-    movies.forEach((m) => frag.appendChild(createPosterCard(m)));
+    filtered.forEach((m) => frag.appendChild(createPosterCard(m)));
     container.appendChild(frag);
   }
 
@@ -745,7 +929,7 @@
   function updateHeroWatchlistBtn() {
     const btn = $('#hero-watchlist-btn');
     if (!btn || !heroMovie) return;
-    btn.textContent = isInWatchlist(heroMovie) ? '✓ In Watchlist' : '+ Watchlist';
+    btn.textContent = isInWatchlist(heroMovie) ? t('inWatchlist') : t('addWatchlist');
   }
 
   function renderHeroDots() {
@@ -886,10 +1070,10 @@
     $('#hero-title').textContent = movie.title;
 
     const metaParts = [];
-    if (movie.year) metaParts.push(movie.year);
-    metaParts.push(movie.media_type === 'tv' ? 'Web Series' : 'Movie');
     if (movie.rating) metaParts.push(`★ ${movie.rating}`);
-    if (movie.caption) metaParts.push(movie.caption.split('•').slice(0, 2).join(' / '));
+    if (movie.year) metaParts.push(movie.year);
+    if (movie.duration) metaParts.push(movie.duration);
+    metaParts.push(movie.genre ? String(movie.genre).split(/[•,/]/).slice(0, 2).join(' / ') : (movie.media_type === 'tv' ? t('webSeries') : t('movie')));
     $('#hero-meta').textContent = metaParts.join('  •  ');
 
     $('#hero-desc').textContent = movie.storyline || movie.caption || movie.full_title || '';
@@ -947,20 +1131,21 @@
     return deduplicateItems(list);
   }
 
-  async function loadHomeSection(rowId, endpoint, cacheKey, { filterMoviesOnly = false, onResults = null } = {}) {
+  async function loadHomeSection(rowId, endpoint, cacheKey, { filterMoviesOnly = false, sortNewest = false, onResults = null } = {}) {
     const container = $(`#${rowId}`);
     if (!container) return;
     renderSkeletons(container, 7);
 
     const run = async () => {
       try {
-        const items = await fetchScraperSection(endpoint, cacheKey, filterMoviesOnly);
+        let items = await fetchScraperSection(endpoint, cacheKey, filterMoviesOnly);
+        if (sortNewest) items = sortByReleaseDateDesc(items);
         if (onResults && items.length > 0) onResults(items);
         renderPosterCollection(container, items.slice(0, 16), {
           emptyMsg: 'No titles available for this section.',
           onRetry: () => {
             responseCache.delete(cacheKey);
-            loadHomeSection(rowId, endpoint, cacheKey, { filterMoviesOnly, onResults });
+            loadHomeSection(rowId, endpoint, cacheKey, { filterMoviesOnly, sortNewest, onResults });
           }
         });
       } catch (err) {
@@ -968,7 +1153,7 @@
           emptyMsg: `Could not reach server (${err.message}).`,
           onRetry: () => {
             responseCache.delete(cacheKey);
-            loadHomeSection(rowId, endpoint, cacheKey, { filterMoviesOnly, onResults });
+            loadHomeSection(rowId, endpoint, cacheKey, { filterMoviesOnly, sortNewest, onResults });
           }
         });
       }
@@ -1022,28 +1207,35 @@
 
   function loadHomeData() {
     checkPingStatus();
+    loadHomeSection('row-latest', '/api/category?cat=all&page=1', 'home_latest', {
+      filterMoviesOnly: true,
+      sortNewest: true,
+      onResults: (items) => {
+        if (!heroSlides.length) setHeroSlides(items);
+      }
+    });
+    loadHomeSection('row-trending', '/api/trending?limit=24', 'home_trending', {
+      filterMoviesOnly: true,
+      onResults: (items) => {
+        state.trendingPool = items.slice(0, 12);
+        renderSearchDiscovery();
+        if (!heroSlides.length) setHeroSlides(items);
+      }
+    });
+    loadHomeSection('row-popular', '/api/category?cat=top_rated&page=1', 'home_popular', {
+      filterMoviesOnly: true
+    });
     loadHomeSection('row-featured', '/api/featured?limit=24', 'home_featured', {
       filterMoviesOnly: true,
       onResults: (items) => {
         setHeroSlides(items);
       }
     });
-    loadHomeSection('row-trending', '/api/trending?limit=24', 'home_trending', {
-      filterMoviesOnly: true,
-      onResults: (items) => {
-        if (!heroSlides.length) setHeroSlides(items);
-      }
+    loadHomeSection('row-latest-series', '/api/category?cat=web-series&page=1', 'home_latest_series', {
+      filterMoviesOnly: false,
+      sortNewest: true
     });
     loadWorldwideSection('worldwide');
-    loadHomeSection('row-latest', '/api/category?cat=all&page=1', 'home_latest', {
-      filterMoviesOnly: true
-    });
-    loadHomeSection('row-popular', '/api/category?cat=top_rated&page=1', 'home_popular', {
-      filterMoviesOnly: true
-    });
-    loadHomeSection('row-recommended', '/api/category?cat=hollywood&page=1', 'home_recommended', {
-      filterMoviesOnly: true
-    });
   }
 
   // ========================================================================
@@ -1078,7 +1270,8 @@
       else if (category === 'trending') endpoint = '/api/trending?limit=30';
 
       const data = await apiGet(endpoint, { cacheKey: `cat_${category}_${state.moviesPage}` });
-      const items = deduplicateItems((data?.results || []).map(normalizeItem).filter(Boolean));
+      let items = deduplicateItems((data?.results || []).map(normalizeItem).filter(Boolean));
+      if (category === 'all') items = sortByReleaseDateDesc(items);
 
       if (reset && items.length === 0) {
         grid.innerHTML = '';
@@ -1189,19 +1382,21 @@
     const retryBtn = $('#search-retry-btn');
 
     const sourceList = query ? state.searchRawResults : state.searchBrowsePool;
-    const filtered = sourceList.filter((item) => itemMatchesSearchFilter(item, filter));
+    const filtered = filterCatalogItems(sourceList).filter((item) => itemMatchesSearchFilter(item, filter));
+    const disc = $('#search-discovery');
+    if (disc) disc.hidden = Boolean(query);
 
     if (emptyEl) emptyEl.hidden = true;
     if (retryBtn) retryBtn.hidden = true;
 
     const filterTitles = {
-      all: query ? 'Search Results' : 'Popular & Trending',
-      movies: query ? 'Search Results' : 'Popular Movies',
-      series: query ? 'Search Results' : 'Popular Series',
-      anime: query ? 'Search Results' : 'Popular Anime'
+      all: query ? t('searchResults') : t('trendingTitles'),
+      movies: query ? t('searchResults') : t('popularMovies'),
+      series: query ? t('searchResults') : t('latestSeries'),
+      anime: query ? t('searchResults') : t('animeAnimated')
     };
-    if (titleEl) titleEl.textContent = filterTitles[filter] || 'Search Results';
-    if (subEl) subEl.textContent = `Found: ${filtered.length}`;
+    if (titleEl) titleEl.textContent = filterTitles[filter] || t('searchResults');
+    if (subEl) subEl.textContent = t('foundCount', { count: filtered.length });
 
     if (filtered.length === 0) {
       if (grid) grid.innerHTML = '';
@@ -1277,6 +1472,7 @@
     } else {
       loadDefaultSearchBrowse();
     }
+    renderSearchDiscovery();
 
     requestAnimationFrame(() => {
       searchInput?.focus();
@@ -1300,6 +1496,9 @@
     }
 
     state.lastSearchQuery = clean;
+    SearchHistory.record(clean);
+    const sugBox = $('#search-suggestions');
+    if (sugBox) sugBox.hidden = true;
     if (state.searchAbort) {
       state.searchAbort.abort();
     }
@@ -1388,6 +1587,7 @@
     if (clearBtn) clearBtn.hidden = !value.trim();
 
     const clean = value.trim();
+    renderLiveSuggestions(clean);
     if (!clean) {
       if (state.searchAbort) state.searchAbort.abort();
       state.searchRawResults = [];
@@ -1878,6 +2078,7 @@
     },
 
     showUpNext() {
+      if (!state.settings.autoPlayNext) return;
       if (!this.isSeries || this.currentServerIdx + 1 >= this.servers.length) return;
       const box = $('#player-upnext');
       const titleEl = $('#player-upnext-title');
@@ -2986,7 +3187,9 @@
         video.removeAttribute('src');
         video.load();
       }
-      this.preferredQualityHeight = -1;
+      this.preferredQualityHeight = state.settings.preferredQuality === 'auto'
+        ? -1
+        : (parseInt(state.settings.preferredQuality, 10) || -1);
       this.setupQualityMenu(null);
       this.setupAudioMenu(null, null);
       this.updatePlayIcon(true);
@@ -3020,6 +3223,13 @@
       const serverTag = $('#player-server-tag');
       if (serverTag) { serverTag.hidden = true; serverTag.textContent = ''; }
       this.updateEpisodeNav();
+      const prefSpeed = Number(state.settings.defaultSpeed) || 1;
+      this.setSpeed(prefSpeed, false);
+      const prefSub = state.settings.subtitlePref || 'off';
+      this.applySubtitleMode(prefSub);
+      if (this.currentMovie) {
+        WatchHistory.record(this.currentMovie, this.servers[this.currentServerIdx]?.name || '');
+      }
       modal.hidden = false;
       this.showControls(false);
       document.body.style.overflow = 'hidden';
@@ -3186,6 +3396,17 @@
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           this.hideLoading();
           video.playbackRate = targetRate;
+          if (this.preferredQualityHeight > 0 && Array.isArray(hls.levels) && hls.levels.length > 1) {
+            let bestIdx = 0;
+            let bestDiff = Infinity;
+            hls.levels.forEach((lvl, i) => {
+              const diff = Math.abs((lvl.height || 0) - this.preferredQualityHeight);
+              if (diff < bestDiff) { bestDiff = diff; bestIdx = i; }
+            });
+            hls.currentLevel = bestIdx;
+            const qLabel = $('#player-quality-label');
+            if (qLabel) qLabel.textContent = `${this.preferredQualityHeight}p`;
+          }
           if (resumeTime > 2) {
             try { video.currentTime = resumeTime; } catch {}
           }
@@ -4432,6 +4653,13 @@
 
   async function initiateMovieDownload(movie) {
     if (!movie) return;
+    if (state.settings.wifiOnlyDownload) {
+      const conn = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+      if (conn && conn.type === 'cellular') {
+        showToast(t('toastWifiBlocked'));
+        return;
+      }
+    }
     showToast(`Checking authorized download streams for "${movie.title}"...`);
 
     try {
@@ -4567,7 +4795,7 @@
       removeBtn.type = 'button';
       removeBtn.className = 'btn btn-dark btn-sm';
       removeBtn.style.marginTop = '6px';
-      removeBtn.textContent = 'Remove';
+      removeBtn.textContent = t('remove');
       removeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         toggleWatchlist(movie);
@@ -4576,6 +4804,354 @@
       frag.appendChild(card);
     });
     grid.appendChild(frag);
+  }
+
+  // ========================================================================
+  // SEARCH DISCOVERY & LIVE SUGGESTIONS
+  // ========================================================================
+  const POPULAR_SEARCH_KEYWORDS = [
+    'Action', 'Thriller', 'Comedy', 'Sci-Fi', 'Horror', 'Drama',
+    'Crime', 'Korean', 'Anime', 'Hollywood', 'Bollywood', '4K'
+  ];
+
+  const BROWSE_CATEGORIES_LIST = [
+    { key: 'hollywood', labelKey: 'hollywood', page: 'movies' },
+    { key: 'bollywood', labelKey: 'bollywood', page: 'movies' },
+    { key: 'south', labelKey: 'southIndian', page: 'movies' },
+    { key: 'korean', labelKey: 'korean', page: 'movies' },
+    { key: 'anime', labelKey: 'animeAnimated', page: 'movies' },
+    { key: 'netflix', labelKey: 'netflix', page: 'movies' },
+    { key: 'amazon-prime', labelKey: 'primeVideo', page: 'movies' },
+    { key: 'web-series', labelKey: 'webSeries', page: 'series' }
+  ];
+
+  function triggerSearchChip(term) {
+    const input = $('#search-input');
+    if (input) input.value = term;
+    const clearBtn = $('#search-clear-btn');
+    if (clearBtn) clearBtn.hidden = false;
+    executeSearch(term);
+  }
+
+  function renderSearchDiscovery() {
+    const recentWrap = $('#search-recent-wrap');
+    const recentRow = $('#search-recent-chips');
+    if (recentWrap && recentRow) {
+      recentRow.innerHTML = '';
+      if (state.searchHistory.length > 0) {
+        state.searchHistory.slice(0, 8).forEach((q) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'chip-btn';
+          btn.textContent = q;
+          btn.addEventListener('click', () => triggerSearchChip(q));
+          recentRow.appendChild(btn);
+        });
+        recentWrap.hidden = false;
+      } else {
+        recentWrap.hidden = true;
+      }
+    }
+
+    const trendWrap = $('#search-trending-wrap');
+    const trendRow = $('#search-trending-chips');
+    if (trendWrap && trendRow) {
+      trendRow.innerHTML = '';
+      const trendItems = filterCatalogItems(state.trendingPool).slice(0, 8);
+      if (trendItems.length > 0) {
+        trendItems.forEach((m) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'chip-btn';
+          btn.textContent = m.title;
+          btn.addEventListener('click', () => openMovieDetails(m));
+          trendRow.appendChild(btn);
+        });
+        trendWrap.hidden = false;
+      } else {
+        trendWrap.hidden = true;
+      }
+    }
+
+    const popRow = $('#search-popular-chips');
+    if (popRow) {
+      popRow.innerHTML = '';
+      POPULAR_SEARCH_KEYWORDS.forEach((kw) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'chip-btn';
+        btn.textContent = kw;
+        btn.addEventListener('click', () => triggerSearchChip(kw));
+        popRow.appendChild(btn);
+      });
+    }
+
+    const catGrid = $('#search-category-chips');
+    if (catGrid) {
+      catGrid.innerHTML = '';
+      BROWSE_CATEGORIES_LIST.forEach((cat) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'category-chip';
+        btn.innerHTML = `<span>${escapeHtml(t(cat.labelKey))}</span><span>→</span>`;
+        btn.addEventListener('click', () => {
+          showPage(cat.page);
+          if (cat.page === 'movies') {
+            $$('#movies-filter-bar .filter-pill').forEach((p) => p.classList.toggle('active', p.dataset.cat === cat.key));
+            loadMoviesCatalog(cat.key, true);
+          } else {
+            $$('#series-filter-bar .filter-pill').forEach((p) => p.classList.toggle('active', p.dataset.cat === cat.key));
+            loadSeriesCatalog(cat.key, true);
+          }
+        });
+        catGrid.appendChild(btn);
+      });
+    }
+  }
+
+  function renderLiveSuggestions(rawQuery) {
+    const box = $('#search-suggestions');
+    const list = $('#search-suggestions-list');
+    if (!box || !list) return;
+    const q = String(rawQuery || '').trim().toLowerCase();
+    if (q.length < 1) {
+      box.hidden = true;
+      return;
+    }
+
+    const suggestions = [];
+    const seen = new Set();
+    const push = (label, meta, action) => {
+      const k = label.toLowerCase();
+      if (seen.has(k) || suggestions.length >= 6) return;
+      seen.add(k);
+      suggestions.push({ label, meta, action });
+    };
+
+    state.searchHistory
+      .filter((h) => h.toLowerCase().includes(q))
+      .forEach((h) => push(h, t('recentSearches'), () => triggerSearchChip(h)));
+
+    filterCatalogItems([...state.trendingPool, ...state.searchBrowsePool, ...state.searchRawResults])
+      .filter((m) => String(m.title || '').toLowerCase().includes(q))
+      .forEach((m) => push(m.title, m.year || (m.media_type === 'tv' ? t('series') : t('movie')), () => openMovieDetails(m)));
+
+    if (suggestions.length === 0) {
+      box.hidden = true;
+      return;
+    }
+
+    list.innerHTML = '';
+    suggestions.forEach((s) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'suggestion-item';
+      btn.innerHTML = `<span>${escapeHtml(s.label)}</span><span class="suggestion-meta">${escapeHtml(s.meta)}</span>`;
+      btn.addEventListener('click', () => {
+        box.hidden = true;
+        s.action();
+      });
+      list.appendChild(btn);
+    });
+    box.hidden = false;
+  }
+
+  // ========================================================================
+  // PROFILE, HISTORY, SETTINGS, THEME & i18n
+  // ========================================================================
+  const systemDarkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+  function applyTheme(pref = state.settings.theme) {
+    const mode = pref === 'light' || pref === 'system' ? pref : 'dark';
+    const resolved = mode === 'system'
+      ? (systemDarkQuery && !systemDarkQuery.matches ? 'light' : 'dark')
+      : mode;
+    document.documentElement.dataset.theme = resolved;
+    $$('#set-theme [data-theme-pref]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.themePref === mode);
+    });
+  }
+
+  function applyLanguage(code = state.settings.language) {
+    const active = window.CO3X_I18N ? window.CO3X_I18N.setLanguage(code) : 'en';
+    state.settings.language = active;
+    $$('#set-language-grid [data-lang]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.lang === active);
+    });
+    renderSearchDiscovery();
+    updateHeroWatchlistBtn();
+    syncDetailWatchlistBtn();
+    updateProfileStats();
+    if (state.currentPage === 'profile') {
+      if (state.profileTab === 'watchlist') renderWatchlistPage();
+      if (state.profileTab === 'history') renderHistoryTab();
+    }
+    if (state.currentPage === 'search') renderSearchView();
+    if (state.currentPage === 'downloads') DownloadEngine.renderDashboard();
+  }
+
+  function getInitials(name) {
+    const parts = String(name || 'COX Viewer').trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return 'CV';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+
+  function updateProfileUI() {
+    const p = state.profile;
+    const displayName = (p.username || '').trim() || t('guestUser');
+    const initials = getInitials(displayName);
+    const bg = AVATAR_GRADIENTS[p.avatar] || AVATAR_GRADIENTS.blue;
+
+    const headerAv = $('#header-profile-btn');
+    const headerTx = $('#header-avatar-text');
+    const lgAv = $('#profile-avatar-btn');
+    const lgTx = $('#profile-avatar-initials');
+    if (headerAv) headerAv.style.background = bg;
+    if (headerTx) headerTx.textContent = initials;
+    if (lgAv) lgAv.style.background = bg;
+    if (lgTx) lgTx.textContent = initials;
+    if ($('#profile-username')) $('#profile-username').textContent = displayName;
+    if ($('#acc-username-sub')) $('#acc-username-sub').textContent = displayName;
+    updateProfileStats();
+  }
+
+  function updateProfileStats() {
+    const wlEl = $('#profile-stat-watchlist');
+    const wEl = $('#profile-stat-watched');
+    const stEl = $('#profile-stat-storage');
+    if (wlEl) wlEl.textContent = String(state.watchlist.length);
+    if (wEl) wEl.textContent = String(state.watchHistory.length);
+    if (stEl) {
+      let bytes = 0;
+      if (DownloadEngine?.tasks) {
+        DownloadEngine.tasks.forEach((tsk) => { bytes += (tsk.downloadedBytes || 0); });
+      }
+      stEl.textContent = formatBytes(bytes);
+    }
+  }
+
+  function renderHistoryTab() {
+    const grid = $('#grid-history');
+    const empty = $('#history-empty');
+    const clearBtn = $('#history-clear-btn');
+    const sub = $('#history-subtitle');
+    if (!grid || !empty) return;
+
+    const items = state.watchHistory;
+    if (sub) {
+      sub.textContent = items.length === 0
+        ? t('historyEmptyTitle')
+        : `${items.length} ${t('watchedLabel')}`;
+    }
+    if (clearBtn) clearBtn.hidden = items.length === 0;
+
+    grid.innerHTML = '';
+    if (items.length === 0) {
+      empty.hidden = false;
+      return;
+    }
+    empty.hidden = true;
+    const frag = document.createDocumentFragment();
+    items.forEach((m) => frag.appendChild(createPosterCard(m)));
+    grid.appendChild(frag);
+  }
+
+  function setProfileTab(tabName) {
+    const valid = ['watchlist', 'history', 'settings'].includes(tabName) ? tabName : 'watchlist';
+    state.profileTab = valid;
+    $$('.profile-tab').forEach((btn) => {
+      const isAct = btn.dataset.profileTab === valid;
+      btn.classList.toggle('active', isAct);
+      btn.setAttribute('aria-selected', String(isAct));
+    });
+    ['watchlist', 'history', 'settings'].forEach((name) => {
+      const panel = $(`#profile-panel-${name}`);
+      if (panel) panel.hidden = name !== valid;
+    });
+    if (valid === 'watchlist') renderWatchlistPage();
+    if (valid === 'history') renderHistoryTab();
+    if (valid === 'settings') syncSettingsUI();
+  }
+
+  function openProfileTab(tabName = 'watchlist', updateHash = true) {
+    state.profileTab = tabName;
+    showPage('profile', updateHash);
+    setProfileTab(tabName);
+  }
+
+  function syncSettingsUI() {
+    const s = state.settings;
+    if ($('#set-family-safe')) $('#set-family-safe').checked = Boolean(s.familySafeMode);
+    if ($('#set-autoplay-next')) $('#set-autoplay-next').checked = Boolean(s.autoPlayNext);
+    if ($('#set-wifi-only')) $('#set-wifi-only').checked = Boolean(s.wifiOnlyDownload);
+    if ($('#set-notifications')) $('#set-notifications').checked = Boolean(s.notifications);
+
+    $$('#set-age-rating [data-age]').forEach((b) => b.classList.toggle('active', b.dataset.age === s.ageRating));
+    $$('#set-video-quality [data-quality]').forEach((b) => b.classList.toggle('active', b.dataset.quality === String(s.preferredQuality)));
+    $$('#set-subtitle-pref [data-sub-pref]').forEach((b) => b.classList.toggle('active', b.dataset.subPref === s.subtitlePref));
+    $$('#set-playback-speed [data-speed-pref]').forEach((b) => b.classList.toggle('active', Math.abs(parseFloat(b.dataset.speedPref) - Number(s.defaultSpeed)) < 0.01));
+    $$('#set-theme [data-theme-pref]').forEach((b) => b.classList.toggle('active', b.dataset.themePref === s.theme));
+    $$('#set-language-grid [data-lang]').forEach((b) => b.classList.toggle('active', b.dataset.lang === s.language));
+  }
+
+  function refreshFilteredViews() {
+    loadHomeData();
+    if (state.currentPage === 'movies') loadMoviesCatalog(state.moviesCat, true);
+    if (state.currentPage === 'series') loadSeriesCatalog(state.seriesCat, true);
+    if (state.currentPage === 'search') renderSearchView();
+    renderSearchDiscovery();
+  }
+
+  let confirmCallback = null;
+  function openConfirmModal(title, message, onConfirm) {
+    $('#confirm-modal-title').textContent = title;
+    $('#confirm-modal-msg').textContent = message;
+    confirmCallback = onConfirm;
+    $('#confirm-modal').hidden = false;
+  }
+
+  function closeConfirmModal() {
+    $('#confirm-modal').hidden = true;
+    confirmCallback = null;
+  }
+
+  function openInfoModal(title, htmlParagraphs) {
+    $('#info-modal-title').textContent = title;
+    $('#info-modal-body').innerHTML = htmlParagraphs.map((p) => `<p>${p}</p>`).join('');
+    $('#info-modal').hidden = false;
+  }
+
+  let draftAvatar = 'blue';
+  function openEditProfileModal(focusName = false) {
+    draftAvatar = state.profile.avatar || 'blue';
+    const inp = $('#profile-name-input');
+    if (inp) inp.value = state.profile.username || t('guestUser');
+    $$('#avatar-preset-row [data-avatar]').forEach((b) => b.classList.toggle('active', b.dataset.avatar === draftAvatar));
+    $('#profile-edit-modal').hidden = false;
+    if (focusName && inp) requestAnimationFrame(() => inp.focus());
+  }
+
+  async function checkForAppUpdates() {
+    const desc = $('#update-status-desc');
+    showToast(t('toastCheckingUpdates'));
+    if (desc) desc.textContent = t('toastCheckingUpdates');
+    try {
+      const [pingRes, apkHead] = await Promise.all([
+        fetch(`${API_BASE}/api/ping`).then((r) => r.ok).catch(() => false),
+        fetch('/downloads/CO3XMOVIES-v2.2.0-release.apk', { method: 'HEAD' }).then((r) => ({ ok: r.ok, len: r.headers.get('content-length') })).catch(() => ({ ok: false, len: null }))
+      ]);
+      const apkInfo = apkHead.ok
+        ? `Android APK v2.2.0 ready (${apkHead.len ? formatBytes(apkHead.len) : '4.4 MB'})`
+        : 'Android APK v2.2.0 check unavailable';
+      const srvInfo = pingRes ? 'Backend Online' : 'Backend Offline';
+      const msg = `Web v2.3.0 active • ${apkInfo} • ${srvInfo}`;
+      if (desc) desc.textContent = msg;
+      showToast(msg);
+    } catch {
+      if (desc) desc.textContent = t('toastUpToDate');
+      showToast(t('toastUpToDate'));
+    }
   }
 
   // ========================================================================
@@ -4589,10 +5165,16 @@
   function applyHashRoute() {
     const raw = (window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
     if (!raw || raw === 'home') return;
-    if (['movies', 'series', 'downloads', 'watchlist'].includes(raw)) {
-      if (state.currentPage !== raw) {
-        showPage(raw, false);
-      }
+    if (raw === 'settings') {
+      openProfileTab('settings', false);
+    } else if (raw === 'history') {
+      openProfileTab('history', false);
+    } else if (raw === 'watchlist') {
+      openProfileTab('watchlist', false);
+    } else if (raw === 'search') {
+      openSearchPage();
+    } else if (['movies', 'series', 'downloads', 'profile'].includes(raw)) {
+      if (state.currentPage !== raw) showPage(raw, false);
     }
   }
 
@@ -4604,7 +5186,277 @@
     });
 
     $$('.nav-btn').forEach((btn) => {
-      btn.addEventListener('click', () => showPage(btn.dataset.page));
+      btn.addEventListener('click', () => {
+        if (btn.dataset.page === 'search') openSearchPage();
+        else showPage(btn.dataset.page);
+      });
+    });
+
+    $('#header-search-btn')?.addEventListener('click', () => openSearchPage());
+    $('#header-settings-btn')?.addEventListener('click', () => openProfileTab('settings'));
+    $('#header-profile-btn')?.addEventListener('click', () => openProfileTab('watchlist'));
+
+    $('#search-clear-recent-btn')?.addEventListener('click', () => {
+      openConfirmModal(t('clearSearchHistory'), t('confirmClearSearch'), () => {
+        SearchHistory.clear();
+        showToast(t('toastSearchCleared'));
+      });
+    });
+
+    // Profile Tabs & Stat Jumps
+    $$('.profile-tab').forEach((btn) => {
+      btn.addEventListener('click', () => setProfileTab(btn.dataset.profileTab));
+    });
+    $$('[data-profile-jump]').forEach((btn) => {
+      btn.addEventListener('click', () => setProfileTab(btn.dataset.profileJump));
+    });
+    $('#profile-stat-storage-btn')?.addEventListener('click', () => showPage('downloads'));
+    $('#profile-edit-btn')?.addEventListener('click', () => openEditProfileModal(true));
+    $('#profile-avatar-btn')?.addEventListener('click', () => openEditProfileModal(false));
+
+    // History clear
+    $('#history-clear-btn')?.addEventListener('click', () => {
+      openConfirmModal(t('clearWatchHistory'), t('confirmClearHistory'), () => {
+        WatchHistory.clear();
+        showToast(t('toastHistoryCleared'));
+      });
+    });
+
+    // Settings Switches
+    $('#set-family-safe')?.addEventListener('change', (e) => {
+      state.settings.familySafeMode = Boolean(e.target.checked);
+      saveSettings();
+      refreshFilteredViews();
+      showToast(t('toastSaved'));
+    });
+
+    $('#set-autoplay-next')?.addEventListener('change', (e) => {
+      state.settings.autoPlayNext = Boolean(e.target.checked);
+      saveSettings();
+      showToast(t('toastSaved'));
+    });
+
+    $('#set-wifi-only')?.addEventListener('change', (e) => {
+      state.settings.wifiOnlyDownload = Boolean(e.target.checked);
+      saveSettings();
+      showToast(t('toastSaved'));
+    });
+
+    $('#set-notifications')?.addEventListener('change', async (e) => {
+      const want = Boolean(e.target.checked);
+      if (want && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        try { await Notification.requestPermission(); } catch {}
+      }
+      state.settings.notifications = want;
+      saveSettings();
+      showToast(t('toastSaved'));
+    });
+
+    // Settings Segmented Buttons
+    $$('#set-age-rating [data-age]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.settings.ageRating = btn.dataset.age;
+        saveSettings();
+        syncSettingsUI();
+        refreshFilteredViews();
+        showToast(t('toastSaved'));
+      });
+    });
+
+    $$('#set-video-quality [data-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.settings.preferredQuality = btn.dataset.quality;
+        saveSettings();
+        syncSettingsUI();
+        showToast(t('toastSaved'));
+      });
+    });
+
+    $$('#set-subtitle-pref [data-sub-pref]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.settings.subtitlePref = btn.dataset.subPref;
+        saveSettings();
+        syncSettingsUI();
+        showToast(t('toastSaved'));
+      });
+    });
+
+    $$('#set-playback-speed [data-speed-pref]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const sp = parseFloat(btn.dataset.speedPref) || 1;
+        state.settings.defaultSpeed = sp;
+        try { localStorage.setItem(SPEED_KEY, String(sp)); } catch {}
+        saveSettings();
+        syncSettingsUI();
+        showToast(t('toastSaved'));
+      });
+    });
+
+    $$('#set-theme [data-theme-pref]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.settings.theme = btn.dataset.themePref;
+        saveSettings();
+        applyTheme(state.settings.theme);
+        showToast(t('toastSaved'));
+      });
+    });
+
+    if (systemDarkQuery && systemDarkQuery.addEventListener) {
+      systemDarkQuery.addEventListener('change', () => {
+        if (state.settings.theme === 'system') applyTheme('system');
+      });
+    }
+
+    // 7-Language Full App Switcher
+    $$('#set-language-grid [data-lang]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.dataset.lang;
+        state.settings.language = code;
+        saveSettings();
+        applyLanguage(code);
+        const langObj = (window.CO3X_I18N?.LANGUAGES || []).find((l) => l.code === code);
+        showToast(t('toastLangChanged', { lang: langObj ? langObj.nativeName : code }));
+      });
+    });
+
+    // App Management Actions
+    $('#act-clear-cache')?.addEventListener('click', () => {
+      openConfirmModal(t('clearCache'), t('confirmClearCache'), async () => {
+        responseCache.clear();
+        posterLookupCache.clear();
+        prewarmedStreamKeys.clear();
+        if (window.caches?.keys) {
+          try {
+            const keys = await window.caches.keys();
+            await Promise.all(keys.map((k) => window.caches.delete(k)));
+          } catch {}
+        }
+        showToast(t('toastCacheCleared'));
+      });
+    });
+
+    $('#act-clear-search')?.addEventListener('click', () => {
+      openConfirmModal(t('clearSearchHistory'), t('confirmClearSearch'), () => {
+        SearchHistory.clear();
+        showToast(t('toastSearchCleared'));
+      });
+    });
+
+    $('#act-clear-history')?.addEventListener('click', () => {
+      openConfirmModal(t('clearWatchHistory'), t('confirmClearHistory'), () => {
+        WatchHistory.clear();
+        showToast(t('toastHistoryCleared'));
+      });
+    });
+
+    $('#act-check-updates')?.addEventListener('click', () => checkForAppUpdates());
+
+    // Community & Support (Real configured links only — zero invented URLs)
+    $('#act-telegram')?.addEventListener('click', () => {
+      showToast(t('toastNotConfigured'));
+      openInfoModal(t('telegramCommunity'), [
+        'No Telegram Community URL is configured in this build yet.',
+        'Provide your official Telegram channel URL to link this button directly.'
+      ]);
+    });
+
+    $('#act-support')?.addEventListener('click', () => {
+      showToast(t('toastNotConfigured'));
+      openInfoModal(t('contactSupport'), [
+        'No Contact Support email or URL is configured in this build yet.',
+        'Provide your official support email or help link to enable direct contact.'
+      ]);
+    });
+
+    $('#act-privacy')?.addEventListener('click', () => {
+      openInfoModal(t('privacyPolicy'), [
+        '<strong>Local Device Storage:</strong> COX MOVIES stores your Watchlist, Watch History, Search History, Theme, Language, Playback Preferences, and Profile name exclusively inside your browser\'s <code>localStorage</code>.',
+        '<strong>Offline Downloads:</strong> Downloaded videos reside inside origin-private <code>IndexedDB</code> storage on your device.',
+        '<strong>No External Tracking Profile:</strong> Changing settings or profile info does not create a cloud account or upload personal data to external servers.'
+      ]);
+    });
+
+    $('#act-terms')?.addEventListener('click', () => {
+      openInfoModal(t('termsConditions'), [
+        'Use COX MOVIES solely to browse and play content sources you are authorized to access and stream.',
+        'Do not use this application to bypass copyright protections, DRM, or third-party access controls.',
+        'Browser storage quotas and offline availability depend on your browser and device settings.'
+      ]);
+    });
+
+    $('#act-about')?.addEventListener('click', () => {
+      openInfoModal(t('aboutApp'), [
+        '<strong>COX MOVIES</strong> — Web Frontend v2.3.0 • Companion Android APK v2.2.0.',
+        'Built with a dark navy &amp; blue OTT interface, centralized 7-language translation engine, full-screen theatre video player, offline IndexedDB downloads, and direct integration with existing streaming APIs.'
+      ]);
+    });
+
+    // User Account Settings
+    $('#act-edit-profile')?.addEventListener('click', () => openEditProfileModal(true));
+    $('#act-change-username')?.addEventListener('click', () => openEditProfileModal(true));
+    $('#act-change-avatar')?.addEventListener('click', () => openEditProfileModal(false));
+    $('#act-account-prefs')?.addEventListener('click', () => {
+      let bytes = 0;
+      if (DownloadEngine?.tasks) DownloadEngine.tasks.forEach((tsk) => { bytes += (tsk.downloadedBytes || 0); });
+      openInfoModal(t('accountPrefs'), [
+        `<strong>${escapeHtml(t('usernameLabel'))}:</strong> ${escapeHtml(state.profile.username || t('guestUser'))}`,
+        `<strong>${escapeHtml(t('statWatchlist'))}:</strong> ${state.watchlist.length}`,
+        `<strong>${escapeHtml(t('statWatched'))}:</strong> ${state.watchHistory.length}`,
+        `<strong>${escapeHtml(t('statStorage'))}:</strong> ${formatBytes(bytes)}`
+      ]);
+    });
+
+    $('#act-logout')?.addEventListener('click', () => {
+      openConfirmModal(t('logout'), t('confirmLogout'), () => {
+        state.profile = { username: 'COX Viewer', avatar: 'blue', loggedIn: false };
+        saveProfile();
+        updateProfileUI();
+        showToast(t('toastLoggedOut'));
+      });
+    });
+
+    // Edit Profile Modal
+    $$('#avatar-preset-row [data-avatar]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        draftAvatar = btn.dataset.avatar;
+        $$('#avatar-preset-row [data-avatar]').forEach((b) => b.classList.toggle('active', b.dataset.avatar === draftAvatar));
+      });
+    });
+    const closeProfileModal = () => { $('#profile-edit-modal').hidden = true; };
+    $('#profile-edit-close')?.addEventListener('click', closeProfileModal);
+    $('#profile-edit-cancel')?.addEventListener('click', closeProfileModal);
+    $('#profile-edit-modal')?.addEventListener('click', (e) => {
+      if (e.target.id === 'profile-edit-modal') closeProfileModal();
+    });
+    $('#profile-edit-save')?.addEventListener('click', () => {
+      const val = ($('#profile-name-input')?.value || '').trim();
+      state.profile.username = val || 'COX Viewer';
+      state.profile.avatar = draftAvatar;
+      state.profile.loggedIn = true;
+      saveProfile();
+      updateProfileUI();
+      closeProfileModal();
+      showToast(t('toastProfileSaved'));
+    });
+
+    // Confirm Modal
+    $('#confirm-modal-close')?.addEventListener('click', closeConfirmModal);
+    $('#confirm-modal-cancel')?.addEventListener('click', closeConfirmModal);
+    $('#confirm-modal')?.addEventListener('click', (e) => {
+      if (e.target.id === 'confirm-modal') closeConfirmModal();
+    });
+    $('#confirm-modal-ok')?.addEventListener('click', () => {
+      const fn = confirmCallback;
+      closeConfirmModal();
+      if (typeof fn === 'function') fn();
+    });
+
+    // Info Modal
+    const closeInfoModal = () => { $('#info-modal').hidden = true; };
+    $('#info-modal-close')?.addEventListener('click', closeInfoModal);
+    $('#info-modal-ok')?.addEventListener('click', closeInfoModal);
+    $('#info-modal')?.addEventListener('click', (e) => {
+      if (e.target.id === 'info-modal') closeInfoModal();
     });
 
     $$('.bottom-btn').forEach((btn) => {
@@ -4805,20 +5657,28 @@
 
     // Watchlist clear
     $('#watchlist-clear-btn')?.addEventListener('click', () => {
-      state.watchlist = [];
-      saveWatchlist();
-      renderWatchlistPage();
-      updateCardWatchlistButtons();
-      showToast('Watchlist cleared');
+      openConfirmModal(t('tabWatchlist'), t('confirmClearWatchlist'), () => {
+        state.watchlist = [];
+        saveWatchlist();
+        renderWatchlistPage();
+        updateCardWatchlistButtons();
+        updateProfileStats();
+        showToast('Watchlist cleared');
+      });
     });
 
     window.addEventListener('hashchange', applyHashRoute);
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    applyTheme(state.settings.theme);
+    applyLanguage(state.settings.language);
+    syncSettingsUI();
+    updateProfileUI();
     bindEvents();
     updateWatchlistBadge();
     DownloadEngine.init();
+    renderSearchDiscovery();
     loadHomeData();
     applyHashRoute();
   });
