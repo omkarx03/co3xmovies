@@ -236,22 +236,27 @@ async function fetchPingData() {
     return await httpRequest(pingUrl, { isJson: true, timeout: 2800, retries: 0 });
   };
 
+  let fallbackInfoNode = null;
   const data = await new Promise((resolve) => {
     let pending = API_PING_NODES.length;
     let settled = false;
     API_PING_NODES.forEach(async (node) => {
       try {
         const res = await fetchNodePing(node);
-        if (!settled && res && res.info) {
-          settled = true;
-          resolve(res);
-          return;
+        if (res && res.info) {
+          const hasCatalog = Array.isArray(res.tr) && res.tr.length > 0 && Array.isArray(res.fb) && res.fb.length > 0;
+          if (!settled && hasCatalog) {
+            settled = true;
+            resolve(res);
+            return;
+          }
+          if (!fallbackInfoNode) fallbackInfoNode = res;
         }
       } catch { }
       pending -= 1;
       if (!settled && pending <= 0) {
         settled = true;
-        resolve(null);
+        resolve(fallbackInfoNode);
       }
     });
   });
@@ -273,7 +278,10 @@ async function fetchPingData() {
     _DOMAIN_CACHE.timestamp = data.info.t || Math.floor(Date.now() / 1000);
     _DOMAIN_CACHE.expires_at = Date.now() + 900000;
 
-    cacheSet('ping_data', data);
+    // Only cache ping_data when trending & featured arrays are populated
+    if (Array.isArray(data.tr) && data.tr.length > 0 && Array.isArray(data.fb) && data.fb.length > 0) {
+      cacheSet('ping_data', data);
+    }
     return data;
   }
 
@@ -646,6 +654,9 @@ function parseCategoryOrSearchHtml(html, activeDom) {
 async function getTrending(limit = 20) {
   const ping = await fetchPingData();
   const rawTrending = ping.tr || [];
+  if (rawTrending.length === 0) {
+    return (await getCategory('all', 1)).slice(0, limit);
+  }
   const dom = await getActiveDomain();
   const list = rawTrending.map(item => formatMediaItem(item, dom)).slice(0, limit);
   return await enrichMissingPosters(list, 8);
@@ -654,6 +665,9 @@ async function getTrending(limit = 20) {
 async function getFeatured(limit = 30) {
   const ping = await fetchPingData();
   const rawFeatured = ping.fb || [];
+  if (rawFeatured.length === 0) {
+    return (await getCategory('worldwide', 1)).slice(0, limit);
+  }
   const dom = await getActiveDomain();
   const list = rawFeatured.map(item => formatMediaItem(item, dom)).slice(0, limit);
   return await enrichMissingPosters(list, 10);
