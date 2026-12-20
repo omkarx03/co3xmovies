@@ -20,10 +20,10 @@ android {
         applicationId = "com.co3xmovies.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "2.0.0"
 
-        buildConfigField("String", "API_BASE_URL", "\"http://10.114.112.144:3000\"")
+        buildConfigField("String", "API_BASE_URL", "\"standalone://local\"")
         vectorDrawables {
             useSupportLibrary = true
         }

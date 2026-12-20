@@ -389,7 +389,7 @@ private fun ServerSettingsDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Set your PC Wi-Fi URL (same Wi-Fi required) or Vercel cloud URL:",
+                    "Default mode works directly on ANY device & network (4G/5G/Wi-Fi, no PC needed). Optionally enter a remote URL:",
                     color = Co3xTextMuted,
                     fontSize = 12.sp
                 )
@@ -409,16 +409,16 @@ private fun ServerSettingsDialog(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = onAutoDiscover,
+                        onClick = { draft = defaultLanUrl },
                         border = BorderStroke(1.dp, Co3xGold)
                     ) {
-                        Text("Auto-Find PC", color = Co3xGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Direct (Any Net)", color = Co3xGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
-                        onClick = { draft = defaultLanUrl },
+                        onClick = onAutoDiscover,
                         border = BorderStroke(1.dp, Co3xBorderSubtle)
                     ) {
-                        Text("PC Wi-Fi", color = Co3xTextPrimary, fontSize = 12.sp)
+                        Text("Auto-Find PC", color = Co3xTextPrimary, fontSize = 11.sp)
                     }
                 }
             }

@@ -2,6 +2,8 @@ package com.co3xmovies.app.data.api
 
 import android.content.Context
 import com.co3xmovies.app.BuildConfig
+import com.co3xmovies.app.data.direct.DirectCo3xEngine
+import com.co3xmovies.app.data.direct.LocalStreamProxy
 import com.co3xmovies.app.data.model.CatalogResponse
 import com.co3xmovies.app.data.model.DetailsResponse
 import com.co3xmovies.app.data.model.MovieDetails
@@ -39,9 +41,17 @@ class Co3xApiClient(context: Context) {
     private val prefs = context.getSharedPreferences("co3x_prefs", Context.MODE_PRIVATE)
 
     @Volatile
-    var baseUrl: String = normalizeBaseUrl(
-        prefs.getString("api_base_url", null) ?: BuildConfig.API_BASE_URL
-    )
+    var baseUrl: String = run {
+        if (prefs.getInt("prefs_schema_ver", 0) < 2) {
+            prefs.edit()
+                .putString("api_base_url", STANDALONE_URL)
+                .putInt("prefs_schema_ver", 2)
+                .apply()
+            STANDALONE_URL
+        } else {
+            normalizeBaseUrl(prefs.getString("api_base_url", null) ?: BuildConfig.API_BASE_URL)
+        }
+    }
         private set
 
     private val gson = Gson()
@@ -85,12 +95,22 @@ class Co3xApiClient(context: Context) {
         }
         .build()
 
-    fun defaultLanUrl(): String = normalizeBaseUrl(BuildConfig.API_BASE_URL)
+    val localProxy: LocalStreamProxy = LocalStreamProxy(mediaHttpClient)
+    val directEngine: DirectCo3xEngine = DirectCo3xEngine(apiHttpClient, localProxy)
+
+    fun defaultLanUrl(): String = STANDALONE_URL
+
+    fun isStandaloneMode(url: String = baseUrl): Boolean {
+        return url.equals(STANDALONE_URL, ignoreCase = true)
+    }
 
     fun updateBaseUrl(rawUrl: String): String {
-        val clean = normalizeBaseUrl(rawUrl.ifBlank { BuildConfig.API_BASE_URL })
+        val clean = normalizeBaseUrl(rawUrl.ifBlank { STANDALONE_URL })
         baseUrl = clean
-        prefs.edit().putString("api_base_url", clean).apply()
+        prefs.edit()
+            .putString("api_base_url", clean)
+            .putInt("prefs_schema_ver", 2)
+            .apply()
         memCache.clear()
         posterCache.clear()
         try {
@@ -101,7 +121,11 @@ class Co3xApiClient(context: Context) {
     }
 
     private fun normalizeBaseUrl(raw: String): String {
-        var s = raw.trim().trimEnd('/')
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isBlank() || trimmed.equals(STANDALONE_URL, ignoreCase = true) || trimmed.equals("standalone", ignoreCase = true)) {
+            return STANDALONE_URL
+        }
+        var s = trimmed
         if (!s.startsWith("http://", ignoreCase = true) && !s.startsWith("https://", ignoreCase = true)) {
             s = "http://$s"
         }
@@ -273,6 +297,9 @@ class Co3xApiClient(context: Context) {
     }
 
     suspend fun ping(): Boolean = withContext(Dispatchers.IO) {
+        if (isStandaloneMode()) {
+            return@withContext directEngine.ping()
+        }
         try {
             val raw = fetchJsonString("/api/ping")
             val res = gson.fromJson(raw, PingResponse::class.java)
@@ -284,27 +311,43 @@ class Co3xApiClient(context: Context) {
 
     suspend fun getFeatured(limit: Int = 24): List<MovieItem> {
         return getCached("featured_$limit") {
-            val raw = fetchJsonString("/api/featured?limit=$limit")
-            gson.fromJson(raw, CatalogResponse::class.java)?.results?.dedupeClean().orEmpty()
+            if (isStandaloneMode()) {
+                directEngine.getFeatured(limit).dedupeClean()
+            } else {
+                val raw = fetchJsonString("/api/featured?limit=$limit")
+                gson.fromJson(raw, CatalogResponse::class.java)?.results?.dedupeClean().orEmpty()
+            }
         }.orEmpty()
     }
 
     suspend fun getTrending(limit: Int = 24): List<MovieItem> {
         return getCached("trending_$limit") {
-            val raw = fetchJsonString("/api/trending?limit=$limit")
-            gson.fromJson(raw, CatalogResponse::class.java)?.results?.dedupeClean().orEmpty()
+            if (isStandaloneMode()) {
+                directEngine.getTrending(limit).dedupeClean()
+            } else {
+                val raw = fetchJsonString("/api/trending?limit=$limit")
+                gson.fromJson(raw, CatalogResponse::class.java)?.results?.dedupeClean().orEmpty()
+            }
         }.orEmpty()
     }
 
     suspend fun getCategory(cat: String, page: Int = 1): List<MovieItem> {
         return getCached("cat_${cat}_$page") {
-            val path = when (cat) {
-                "featured" -> "/api/featured?limit=40"
-                "trending" -> "/api/trending?limit=30"
-                else -> "/api/category?cat=${enc(cat)}&page=$page"
+            if (isStandaloneMode()) {
+                when (cat) {
+                    "featured" -> directEngine.getFeatured(40).dedupeClean()
+                    "trending" -> directEngine.getTrending(30).dedupeClean()
+                    else -> directEngine.getCategory(cat, page).dedupeClean()
+                }
+            } else {
+                val path = when (cat) {
+                    "featured" -> "/api/featured?limit=40"
+                    "trending" -> "/api/trending?limit=30"
+                    else -> "/api/category?cat=${enc(cat)}&page=$page"
+                }
+                val raw = fetchJsonString(path)
+                gson.fromJson(raw, CatalogResponse::class.java)?.results?.dedupeClean().orEmpty()
             }
-            val raw = fetchJsonString(path)
-            gson.fromJson(raw, CatalogResponse::class.java)?.results?.dedupeClean().orEmpty()
         }.orEmpty()
     }
 
@@ -312,6 +355,9 @@ class Co3xApiClient(context: Context) {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
         return getCached("search_${clean.lowercase()}_$page") {
+            if (isStandaloneMode()) {
+                return@getCached directEngine.search(clean, page).dedupeClean()
+            }
             val raw = fetchJsonString("/api/search?q=${enc(clean)}&page=$page")
             val list = gson.fromJson(raw, CatalogResponse::class.java)?.results.orEmpty()
             val rawTokens = clean.lowercase().split(Regex("\\s+")).filter { it.length >= 2 }
@@ -331,9 +377,13 @@ class Co3xApiClient(context: Context) {
     suspend fun getDetails(slugOrUrl: String, title: String = ""): MovieDetails? {
         val key = "details_${slugOrUrl.lowercase().trim()}"
         return getCached(key) {
-            val raw = fetchJsonString("/api/details?url=${enc(slugOrUrl)}&title=${enc(title)}")
-            val parsed = gson.fromJson(raw, DetailsResponse::class.java)
-            parsed?.details ?: parsed?.data
+            if (isStandaloneMode()) {
+                directEngine.getDetails(slugOrUrl, title)
+            } else {
+                val raw = fetchJsonString("/api/details?url=${enc(slugOrUrl)}&title=${enc(title)}")
+                val parsed = gson.fromJson(raw, DetailsResponse::class.java)
+                parsed?.details ?: parsed?.data
+            }
         }
     }
 
@@ -345,6 +395,9 @@ class Co3xApiClient(context: Context) {
     ): StreamsResponse? {
         val key = "streams_${slugOrUrl.ifBlank { title }.lowercase()}${if (epIdx != null && epIdx >= 0) "_ep$epIdx" else ""}"
         return getCached(key, forceRefresh = forceRefresh) {
+            if (isStandaloneMode()) {
+                return@getCached directEngine.getStreams(slugOrUrl, title, epIdx = epIdx, forceRefresh = forceRefresh)
+            }
             val epPart = if (epIdx != null && epIdx >= 0) "&ep=$epIdx" else ""
             val raw = fetchJsonString("/api/streams?url=${enc(slugOrUrl)}&title=${enc(title)}$epPart")
             val parsed = gson.fromJson(raw, StreamsResponse::class.java) ?: return@getCached null
@@ -382,6 +435,11 @@ class Co3xApiClient(context: Context) {
         posterCache[key]?.let { return it }
         return withContext(Dispatchers.IO) {
             try {
+                if (isStandaloneMode()) {
+                    val direct = directEngine.resolvePosterFallback(movie.title, movie.year)
+                    if (direct != null) posterCache[key] = direct
+                    return@withContext direct
+                }
                 val sb = StringBuilder("/api/poster?")
                 sb.append("title=").append(enc(movie.title))
                 movie.year?.let { sb.append("&year=").append(it) }
@@ -405,6 +463,9 @@ class Co3xApiClient(context: Context) {
         }
         val proxy = server.proxyM3u8
         if (proxy.startsWith("http://") || proxy.startsWith("https://")) return proxy
+        if (isStandaloneMode() && direct.isNotBlank()) {
+            return localProxy.toProxyUrl(direct, server.referer)
+        }
         if (proxy.startsWith("/")) return "$baseUrl$proxy"
         if (direct.isNotBlank()) {
             val refPart = if (server.referer.isNotBlank()) "&ref=${enc(server.referer)}" else ""
@@ -415,7 +476,9 @@ class Co3xApiClient(context: Context) {
 
     fun toAbsProxyUrl(relOrAbs: String): String {
         if (relOrAbs.isBlank()) return ""
-        return if (relOrAbs.startsWith("http")) relOrAbs else "$baseUrl${if (relOrAbs.startsWith("/")) "" else "/"}$relOrAbs"
+        if (relOrAbs.startsWith("http://") || relOrAbs.startsWith("https://")) return relOrAbs
+        if (isStandaloneMode()) return relOrAbs
+        return "$baseUrl${if (relOrAbs.startsWith("/")) "" else "/"}$relOrAbs"
     }
 
     fun prewarmStreamsAsync(movie: MovieItem) {
@@ -430,6 +493,8 @@ class Co3xApiClient(context: Context) {
     }
 
     companion object {
+        const val STANDALONE_URL = "standalone://local"
+
         private val BLOCKED_IMAGE_PATTERN = Regex(
             "(wp-content/themes/|/assets/nav-|hdhub4ulogo|joinwhatsapp|join-?tg|telegram|whatsapp|download\\.gif|emoji|sharethis|histats|favicon|avatar|placeholder|loading\\.gif)",
             RegexOption.IGNORE_CASE

@@ -96,7 +96,8 @@ fun HomeScreen(
     onChangeServer: () -> Unit = {},
     onAutoDiscover: () -> Unit = {}
 ) {
-    if (state.isLoading && state.featured.isEmpty()) {
+    val hasAnyContent = state.featured.isNotEmpty() || state.trending.isNotEmpty() || state.latest.isNotEmpty()
+    if (state.isLoading && !hasAnyContent) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator(color = Co3xGold)
@@ -107,7 +108,7 @@ fun HomeScreen(
         return
     }
 
-    if (state.error != null && state.featured.isEmpty()) {
+    if (state.error != null && !hasAnyContent) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,

@@ -305,7 +305,7 @@ fun PlayerOverlay(
                 Regex("\\.(mp4|mkv|webm|mov)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(state.playableUrl)
             val mediaBuilder = MediaItem.Builder().setUri(state.playableUrl)
             if (!isProgressiveMp4 && (
-                    state.playableUrl.contains("/api/proxy", ignoreCase = true) ||
+                    state.playableUrl.contains("/proxy", ignoreCase = true) ||
                         currentSrv?.streamType.equals("hls", ignoreCase = true) ||
                         state.playableUrl.contains(".m3u8", ignoreCase = true)
                     )

@@ -286,9 +286,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _isServerOnline.value = false
                 _homeState.update {
+                    val hint = if (apiClient.isStandaloneMode()) {
+                        "Unable to reach movie catalog on your current internet connection (${e.message ?: "Check data/Wi-Fi"})"
+                    } else {
+                        "Cannot reach ${apiClient.baseUrl} — make sure phone & PC are on same Wi-Fi (${e.message ?: "Connection failed"})"
+                    }
                     it.copy(
                         isLoading = false,
-                        error = "Cannot reach ${apiClient.baseUrl} — make sure phone & PC are on same Wi-Fi (${e.message ?: "Connection failed"})"
+                        error = hint
                     )
                 }
             }
