@@ -698,7 +698,7 @@ class DirectCo3xEngine(
 
         val resp = StreamsResponse(
             status = "success",
-            source = "HDHub4u Direct",
+            source = "Direct",
             mediaType = details.mediaType,
             title = details.title,
             fullTitle = details.fullTitle,

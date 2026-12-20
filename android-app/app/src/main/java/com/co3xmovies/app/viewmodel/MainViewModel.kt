@@ -76,7 +76,7 @@ data class PlayerLaunchState(
     val resumePositionMs: Long,
     val isResolvingEpisode: Boolean = false,
     val isLoadingInitial: Boolean = false,
-    val loadingMessage: String = "Connecting to HDHub4u server...",
+    val loadingMessage: String = "Loading stream...",
     val errorMessage: String? = null
 )
 
@@ -494,7 +494,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             isSeries = seriesHint,
             resumePositionMs = 0L,
             isLoadingInitial = true,
-            loadingMessage = "Connecting to HDHub4u server for \"${movie.title}\"..."
+            loadingMessage = "Loading \"${movie.title}\"..."
         )
 
         playJob = viewModelScope.launch {

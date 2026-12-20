@@ -950,7 +950,7 @@
         const items = await fetchScraperSection(endpoint, cacheKey, filterMoviesOnly);
         if (onResults && items.length > 0) onResults(items);
         renderPosterCollection(container, items.slice(0, 16), {
-          emptyMsg: 'No titles returned by HDHub4u for this section.',
+          emptyMsg: 'No titles available for this section.',
           onRetry: () => {
             responseCache.delete(cacheKey);
             loadHomeSection(rowId, endpoint, cacheKey, { filterMoviesOnly, onResults });
@@ -958,7 +958,7 @@
         });
       } catch (err) {
         renderPosterCollection(container, [], {
-          emptyMsg: `Could not reach HDHub4u (${err.message}).`,
+          emptyMsg: `Could not reach server (${err.message}).`,
           onRetry: () => {
             responseCache.delete(cacheKey);
             loadHomeSection(rowId, endpoint, cacheKey, { filterMoviesOnly, onResults });
@@ -986,27 +986,29 @@
     const pill = $('#live-status-pill');
     try {
       const res = await apiGet('/api/ping', { timeout: 7000, cacheKey: 'ping' });
-      const domain = res?.active_domain ? `HDHub4u Connected (${res.active_domain})` : 'HDHub4u Online';
+      const domain = 'Connected';
       if (dot) {
         dot.classList.remove('offline');
         dot.classList.add('online');
         dot.title = domain;
       }
       if (pill) {
+        pill.hidden = true;
         pill.title = domain;
         const label = pill.querySelector('.server-pill-label');
-        if (label) label.textContent = 'HDHub4u Live';
+        if (label) label.textContent = '';
       }
     } catch {
       if (dot) {
         dot.classList.remove('online');
         dot.classList.add('offline');
-        dot.title = 'HDHub4u offline or unreachable';
+        dot.title = 'Reconnecting';
       }
       if (pill) {
-        pill.title = 'HDHub4u reconnecting';
+        pill.hidden = true;
+        pill.title = 'Reconnecting';
         const label = pill.querySelector('.server-pill-label');
-        if (label) label.textContent = 'Reconnecting';
+        if (label) label.textContent = '';
       }
     }
   }
@@ -1475,7 +1477,7 @@
 
     const players = merged.stream_players || [];
     if (merged.media_type === 'tv' && players.length > 0) {
-      if (sourcesTitle) sourcesTitle.textContent = 'Episodes — HDHub4u Server';
+      if (sourcesTitle) sourcesTitle.textContent = 'Episodes';
 
       players.forEach((p, idx) => {
         const row = document.createElement('div');
@@ -1483,7 +1485,7 @@
         row.innerHTML = `
           <div class="source-row-meta">
             <span class="source-row-title">${escapeHtml(p.name || p.label || `Episode ${idx + 1}`)}</span>
-            <span class="source-row-sub">HDHub4u Direct Stream</span>
+            <span class="source-row-sub">Direct HD Stream</span>
           </div>
           <button type="button" class="btn btn-red btn-sm">Play Episode</button>
         `;
@@ -2374,7 +2376,7 @@
 
       // Native video lifecycle events
       video.addEventListener('loadstart', () => {
-        this.showLoading('Connecting to HDHub4u server...');
+        this.showLoading('Loading stream...');
         if (!this.isLocked) this.showControls(false);
       });
       video.addEventListener('waiting', () => {
@@ -2993,7 +2995,7 @@
       if (seekTip) seekTip.hidden = true;
     },
 
-    openModal(movieTitle, badgeText = '', subtitleText = 'HDHub4u Direct') {
+    openModal(movieTitle, badgeText = '', subtitleText = 'CO3XMOVIES') {
       this.init();
       const modal = $('#player-modal');
       this.lastMouseX = -1;
@@ -3005,11 +3007,11 @@
       $('#player-unlock-wrap').hidden = true;
       $('#player-title').textContent = movieTitle || 'Now Playing';
       const subEl = $('#player-subtitle');
-      if (subEl) subEl.textContent = subtitleText || 'HDHub4u Direct';
+      if (subEl) subEl.textContent = subtitleText || 'CO3XMOVIES';
       $('#player-quality-badge').textContent = badgeText;
       $('#player-quality-badge').hidden = !badgeText;
       const serverTag = $('#player-server-tag');
-      if (serverTag) serverTag.textContent = 'HDHub4u Direct';
+      if (serverTag) { serverTag.hidden = true; serverTag.textContent = ''; }
       this.updateEpisodeNav();
       modal.hidden = false;
       this.showControls(false);
@@ -3102,7 +3104,7 @@
             onFailover(curPos);
             return;
           }
-          this.showError('Playback error on HDHub4u stream.', onRetry || (() => this.playUrl(streamUrl)));
+          this.showError('Playback error on stream.', onRetry || (() => this.playUrl(streamUrl)));
         };
         return;
       }
@@ -3276,7 +3278,7 @@
             onFailover(curPos);
           } else {
             this.cleanupMedia();
-            this.showError('HDHub4u stream playback failed or timed out.', onRetry || (() => this.playUrl(streamUrl)));
+            this.showError('Stream playback failed or timed out.', onRetry || (() => this.playUrl(streamUrl)));
           }
         });
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -3293,7 +3295,7 @@
           });
         };
         video.onerror = () => {
-          this.showError('Native HLS playback failed on HDHub4u stream.', onRetry || (() => this.playUrl(streamUrl)));
+          this.showError('Native HLS playback failed on stream.', onRetry || (() => this.playUrl(streamUrl)));
         };
       } else {
         this.showError('HLS playback is not supported in this browser.', onRetry || (() => {}));
@@ -3314,14 +3316,14 @@
         if (subEl) subEl.textContent = this.currentMovie?.title || 'Web Series';
       } else {
         if (titleEl) titleEl.textContent = this.currentMovie?.title || 'Now Playing';
-        if (subEl) subEl.textContent = 'HDHub4u Direct';
+        if (subEl) subEl.textContent = 'CO3XMOVIES';
       }
 
       const serverTag = $('#player-server-tag');
       if (serverTag) {
         serverTag.textContent = this.isSeries && server.name
-          ? `HDHub4u • ${server.name}`
-          : 'HDHub4u Direct';
+          ? `${server.name}`
+          : 'CO3XMOVIES';
       }
 
       if (server.lazy_resolve && !server.direct_m3u8) {
@@ -3381,19 +3383,19 @@
         }
       }
 
-      this.showLoading(`Loading ${this.isSeries ? (server.name || 'Episode') : 'HDHub4u Server'}...`);
+      this.showLoading(`Loading ${this.isSeries ? (server.name || 'Episode') : 'stream'}...`);
       const proxyUrl = server.proxy_m3u8
         ? `${API_BASE}${server.proxy_m3u8}`
         : server.direct_m3u8;
       const directUrl = server.direct_m3u8 || '';
       const failoverUrl = server.backup_proxy_m3u8 ? `${API_BASE}${server.backup_proxy_m3u8}` : '';
-      const badgeLabel = this.isSeries ? (server.name || 'HD Stream') : 'HDHub4u Server';
+      const badgeLabel = this.isSeries ? (server.name || 'HD Stream') : 'HD';
       const retryFn = () => playFromScraper(this.currentMovie, idx, { forceRefresh: true });
 
       const startBackupMirror = (atPos) => {
         if (!failoverUrl) {
           this.cleanupMedia();
-          this.showError('HDHub4u stream playback failed or timed out.', retryFn);
+          this.showError('Stream playback failed or timed out.', retryFn);
           return;
         }
         this.showLoading('Switching to fast backup mirror...');
@@ -3460,7 +3462,7 @@
 
     if (valid.length === 0 && data?.primary_m3u8 && !data.primary_m3u8.includes('/api/downloads/stream')) {
       valid.push({
-        name: 'HDHub4u Server',
+        name: 'CO3XMOVIES Server',
         direct_m3u8: data.primary_m3u8,
         proxy_m3u8: data.primary_proxy_m3u8 || `/api/proxy?url=${encodeURIComponent(data.primary_m3u8)}`,
         backup_proxy_m3u8: data.backup_proxy_m3u8 || '',
@@ -3498,9 +3500,9 @@
     track.removeAttribute('src');
     Player.lastSubMode = 'en';
 
-    Player.openModal(movie.title, 'HDHub4u', Player.isSeries ? 'Web Series' : 'HDHub4u Direct');
+    Player.openModal(movie.title, 'HD', Player.isSeries ? 'Web Series' : 'CO3XMOVIES');
     Player.applySubtitleMode('off');
-    Player.showLoading(`Connecting to HDHub4u server for "${movie.title}"...`);
+    Player.showLoading(`Loading "${movie.title}"...`);
 
     try {
       let hintedEpIdx = null;
@@ -3519,7 +3521,7 @@
         return;
       }
       if (!resolved.servers.length) {
-        const msg = 'No direct playable stream is currently available on HDHub4u for this title.';
+        const msg = 'No direct playable stream is currently available for this title.';
         Player.showError(msg, () => playFromScraper(movie, preferredIdx, { forceRefresh: true }));
         return;
       }
@@ -3547,7 +3549,7 @@
         return;
       }
       Player.showError(
-        `Could not connect to HDHub4u: ${err.message}`,
+        `Could not connect to server: ${err.message}`,
         () => playFromScraper(movie, preferredIdx, { forceRefresh: true })
       );
     }

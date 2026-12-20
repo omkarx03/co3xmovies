@@ -105,26 +105,6 @@ fun DetailsScreen(
                     Text("Back", color = Co3xTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
-
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = Co3xSurfaceElevated,
-                border = BorderStroke(1.dp, Co3xBorderSubtle)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(Co3xGreen)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("HDHub4u Direct Server", color = Co3xTextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
         }
 
         if (state.isLoading && details == null) {

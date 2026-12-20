@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -130,34 +131,20 @@ fun Co3xBrandHeader(
             }
 
             Surface(
-                shape = RoundedCornerShape(999.dp),
+                shape = CircleShape,
                 color = Co3xSurfaceElevated,
                 border = BorderStroke(1.dp, Co3xBorderSubtle),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
+                    .size(34.dp)
+                    .clip(CircleShape)
                     .clickable { onServerClick() }
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val dotColor = when (isServerOnline) {
-                        true -> Co3xGreen
-                        false -> Co3xRed
-                        null -> Co3xGold
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "HDHub4u",
-                        color = Co3xTextSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Connection Settings",
+                        tint = Co3xTextSecondary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

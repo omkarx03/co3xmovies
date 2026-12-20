@@ -409,7 +409,7 @@ class Co3xApiClient(context: Context) {
             if (filteredServers.isEmpty() && parsed.primaryM3u8.isNotBlank()) {
                 filteredServers.add(
                     StreamServer(
-                        name = "HDHub4u Server",
+                        name = "CO3XMOVIES Server",
                         directM3u8 = parsed.primaryM3u8,
                         proxyM3u8 = parsed.primaryProxyM3u8.ifBlank {
                             "/api/proxy?url=${enc(parsed.primaryM3u8)}${

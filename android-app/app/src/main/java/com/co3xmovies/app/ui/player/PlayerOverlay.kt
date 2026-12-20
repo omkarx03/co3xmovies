@@ -401,7 +401,7 @@ fun PlayerOverlay(
 
     val activeServer = state.servers.getOrNull(state.activeIdx)
     val playerTitle = if (state.isSeries && activeServer != null) activeServer.name else state.movie.title
-    val playerSub = if (state.isSeries) state.movie.title else "HDHub4u Direct"
+    val playerSub = if (state.isSeries) state.movie.title else "CO3XMOVIES"
     val hasNextEpisode = state.isSeries && (state.activeIdx + 1 < state.servers.size)
 
     Box(

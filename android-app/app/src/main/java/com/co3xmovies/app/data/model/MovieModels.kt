@@ -111,7 +111,7 @@ data class PosterResponse(
 )
 
 data class StreamServer(
-    val name: String = "HDHub4u Server",
+    val name: String = "CO3XMOVIES Server",
     val episode: Int? = null,
     @SerializedName("embed_url") val embedUrl: String = "",
     @SerializedName("direct_m3u8") val directM3u8: String = "",

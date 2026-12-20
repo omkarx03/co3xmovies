@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>CO3XMOVIES</title>
-  <meta name="description" content="CO3XMOVIES — Fast, worldwide movie &amp; web series streaming and offline download application powered by HDHub4u.">
+  <meta name="description" content="CO3XMOVIES — Fast, worldwide movie &amp; web series streaming and offline download application.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
@@ -54,7 +54,7 @@
 
       <!-- HDHub4u Server Status, Android APK Link & Mobile Menu -->
       <div class="nav-right">
-        <a href="/downloads/CO3XMOVIES-v2.0.0-release.apk" download="CO3XMOVIES-v2.0.0-release.apk" class="app-dl-pill" id="header-apk-btn" title="Download CO3XMOVIES Android APK">
+        <a href="/downloads/CO3XMOVIES-v2.0.1-release.apk" download="CO3XMOVIES-v2.0.1-release.apk" class="app-dl-pill" id="header-apk-btn" title="Download CO3XMOVIES Android APK">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
             <polyline points="7 10 12 15 17 10"/>
@@ -62,9 +62,9 @@
           </svg>
           <span>Get App</span>
         </a>
-        <div class="server-pill" id="live-status-pill" title="HDHub4u Direct Server Status">
+        <div class="server-pill" id="live-status-pill" title="Server Status" hidden>
           <span class="node-status-dot" id="live-status-dot"></span>
-          <span class="server-pill-label">HDHub4u</span>
+          <span class="server-pill-label"></span>
         </div>
 
         <button type="button" class="mobile-menu-btn" id="mobile-menu-btn" aria-label="Toggle Menu" aria-expanded="false">
@@ -237,7 +237,7 @@
       <div class="page-header">
         <div>
           <h1 class="page-title" id="movies-title">Worldwide Movies</h1>
-          <p class="page-subtitle" id="movies-subtitle">Explore global releases directly from the HDHub4u server</p>
+          <p class="page-subtitle" id="movies-subtitle">Explore global releases directly on CO3XMOVIES</p>
         </div>
         <span class="page-count-pill" id="movies-count-badge" hidden>0 titles</span>
       </div>
@@ -274,7 +274,7 @@
       <div class="poster-grid" id="grid-movies"></div>
       <div class="empty-state" id="movies-empty" hidden>
         <p class="empty-title">No movies available right now.</p>
-        <p class="empty-text">Could not load movies from the HDHub4u server. Please try again.</p>
+        <p class="empty-text">Could not load movies right now. Please try again.</p>
         <button type="button" class="btn btn-yellow-outline" id="movies-retry-btn">Retry</button>
       </div>
       <div class="load-more-wrap" id="movies-load-more-wrap" hidden>
@@ -308,7 +308,7 @@
       <div class="poster-grid" id="grid-series"></div>
       <div class="empty-state" id="series-empty" hidden>
         <p class="empty-title">No web series found.</p>
-        <p class="empty-text">Unable to load web series from HDHub4u right now.</p>
+        <p class="empty-text">Unable to load web series right now.</p>
         <button type="button" class="btn btn-yellow-outline" id="series-retry-btn">Retry</button>
       </div>
       <div class="load-more-wrap" id="series-load-more-wrap" hidden>
@@ -395,9 +395,8 @@
     <section class="page-view" id="view-details" aria-label="Movie Details">
       <div class="detail-top-nav">
         <button type="button" class="btn btn-dark btn-sm" id="detail-back-btn">← Back</button>
-        <span class="detail-source-tag">
+        <span class="detail-source-tag" hidden>
           <span class="detail-source-dot"></span>
-          HDHub4u Direct Server
         </span>
       </div>
 
@@ -416,7 +415,7 @@
       <!-- Error State for Details -->
       <div class="empty-state" id="detail-error" hidden>
         <p class="empty-title">Unable to load movie details</p>
-        <p class="empty-text" id="detail-error-msg">The HDHub4u scraper could not retrieve details for this title.</p>
+        <p class="empty-text" id="detail-error-msg">Could not retrieve details for this title.</p>
         <div class="empty-actions">
           <button type="button" class="btn btn-yellow-outline" id="detail-retry-btn">Retry</button>
           <button type="button" class="btn btn-dark" id="detail-error-back-btn">Go Back</button>
@@ -480,17 +479,17 @@
           <p class="page-subtitle" id="downloads-storage-info">Offline private browser storage</p>
         </div>
         <div class="page-header-actions">
-          <a href="/downloads/CO3XMOVIES-v2.0.0-release.apk" download="CO3XMOVIES-v2.0.0-release.apk" class="btn btn-yellow btn-sm" id="downloads-apk-btn">Download Android APK</a>
+          <a href="/downloads/CO3XMOVIES-v2.0.1-release.apk" download="CO3XMOVIES-v2.0.1-release.apk" class="btn btn-yellow btn-sm" id="downloads-apk-btn">Download Android APK</a>
           <button type="button" class="btn btn-dark btn-sm" id="downloads-clear-btn">Clear Completed</button>
         </div>
       </div>
 
       <div class="android-app-banner" id="android-app-banner">
         <div class="android-app-banner-info">
-          <strong class="android-app-banner-title">CO3XMOVIES Android App (v2.0.0)</strong>
+          <strong class="android-app-banner-title">CO3XMOVIES Android App (v2.0.1)</strong>
           <p class="android-app-banner-sub">Native HLS &amp; MP4 ExoPlayer, fullscreen search, watchlist, and fast streaming (4.3 MB • Android 7.0+)</p>
         </div>
-        <a href="/downloads/CO3XMOVIES-v2.0.0-release.apk" download="CO3XMOVIES-v2.0.0-release.apk" class="btn btn-red btn-sm" id="android-apk-banner-btn">Download APK</a>
+        <a href="/downloads/CO3XMOVIES-v2.0.1-release.apk" download="CO3XMOVIES-v2.0.1-release.apk" class="btn btn-red btn-sm" id="android-apk-banner-btn">Download APK</a>
       </div>
 
       <!-- Downloads Dashboard Summary -->
@@ -529,7 +528,7 @@
 
       <!-- Browser Storage Capability & Limitation Note -->
       <aside class="storage-note" id="storage-note">
-        <strong>Private Offline Storage:</strong> Downloads are saved inside your browser's origin-private <code>IndexedDB</code> storage so completed titles play offline inside CO3XMOVIES. Browser limitations apply: storage depends on your browser's origin quota, is cleared if site data is wiped or in Private/Incognito mode, and requires streams delivered via the local HDHub4u proxy.
+        <strong>Private Offline Storage:</strong> Downloads are saved inside your browser's origin-private <code>IndexedDB</code> storage so completed titles play offline inside CO3XMOVIES. Browser limitations apply: storage depends on your browser's origin quota, is cleared if site data is wiped or in Private/Incognito mode, and requires streams delivered via the local proxy.
       </aside>
     </section>
 
@@ -580,8 +579,8 @@
               <span class="player-badge" id="player-quality-badge" hidden>HD</span>
             </div>
             <div class="player-sub-line">
-              <span class="player-subtitle" id="player-subtitle">HDHub4u Direct</span>
-              <span class="player-server-tag" id="player-server-tag">HDHub4u Direct</span>
+              <span class="player-subtitle" id="player-subtitle">CO3XMOVIES</span>
+              <span class="player-server-tag" id="player-server-tag" hidden></span>
             </div>
           </div>
         </div>
@@ -694,7 +693,7 @@
       <!-- Loading / Smooth Buffering Indicator -->
       <div class="player-overlay" id="player-loading" hidden>
         <div class="spinner-lg"></div>
-        <p id="player-loading-text">Connecting to HDHub4u server...</p>
+        <p id="player-loading-text">Loading stream...</p>
       </div>
 
       <!-- Error State -->
@@ -819,7 +818,7 @@
         <h3 id="dl-modal-title">Select Download Quality</h3>
         <button type="button" class="modal-close" id="dl-modal-close" aria-label="Close">&times;</button>
       </div>
-      <p class="modal-sub" id="dl-modal-sub">Choose a quality from the HDHub4u stream to save offline:</p>
+      <p class="modal-sub" id="dl-modal-sub">Choose a quality to save offline:</p>
       <div class="modal-options" id="dl-modal-options"></div>
     </div>
   </div>
