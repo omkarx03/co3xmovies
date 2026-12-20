@@ -7,7 +7,7 @@
       "source": "/downloads/(.*)\\.apk",
       "headers": [
         { "key": "Content-Type", "value": "application/vnd.android.package-archive" },
-        { "key": "Content-Disposition", "value": "attachment; filename=\"CO3XMOVIES-v2.1.0-release.apk\"" }
+        { "key": "Content-Disposition", "value": "attachment; filename=\"CO3XMOVIES-v2.2.0-release.apk\"" }
       ]
     }
   ]
