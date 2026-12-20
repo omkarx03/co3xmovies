@@ -58,17 +58,30 @@ const _POSTER_CACHE = new Map();
 const POSTER_CACHE_TTL = 12 * 3600 * 1000; // 12h
 
 const _CACHE = new Map();
-const CACHE_TTL = 300 * 1000; // 5 min
+const CACHE_TTL = 600 * 1000; // 10 min bounded cache
+const _MAX_CACHE_ENTRIES = 160;
+const _PREFER_HTTP_DOMAINS = new Map(); // host -> expiryMs
+let _pingInflight = null;
+const _detailsInflight = new Map();
+const _streamsInflight = new Map();
 
 function cacheGet(key) {
   const item = _CACHE.get(key);
   if (item && (Date.now() - item.ts < CACHE_TTL)) {
+    _CACHE.delete(key);
+    _CACHE.set(key, item);
     return item.val;
   }
+  if (item) _CACHE.delete(key);
   return null;
 }
 
 function cacheSet(key, val) {
+  if (_CACHE.has(key)) _CACHE.delete(key);
+  else if (_CACHE.size >= _MAX_CACHE_ENTRIES) {
+    const oldestKey = _CACHE.keys().next().value;
+    _CACHE.delete(oldestKey);
+  }
   _CACHE.set(key, { ts: Date.now(), val });
 }
 
@@ -200,18 +213,37 @@ function singleHttpRequest(targetUrl, options = {}, redirectCount = 0) {
 
 async function httpRequest(targetUrl, options = {}) {
   const retries = options.retries !== undefined ? options.retries : 1;
-  const t0 = Date.now();
-  let result = await singleHttpRequest(targetUrl, options);
+  let host = '';
+  try { host = new url.URL(targetUrl).hostname.toLowerCase(); } catch { }
+  const isHdhub = /hdhub4u/i.test(targetUrl);
+  const preferHttp = isHdhub && host && ((_PREFER_HTTP_DOMAINS.get(host) || 0) > Date.now());
 
-  // If HTTPS to an HDHub4u site domain fails fast (e.g. SNI TCP reset on some ISPs),
-  // fall back to standard HTTP on port 80 before retrying; skip if HTTPS timed out slowly.
-  if (!result && targetUrl.startsWith('https://') && /hdhub4u/i.test(targetUrl) && (Date.now() - t0) < 2800) {
+  if (preferHttp && targetUrl.startsWith('https://')) {
+    const httpUrl = 'http://' + targetUrl.slice('https://'.length);
+    const httpRes = await singleHttpRequest(httpUrl, { ...options, timeout: Math.min(options.timeout || 5000, 5000) });
+    if (httpRes) return httpRes;
+    _PREFER_HTTP_DOMAINS.delete(host);
+  }
+
+  const primaryTimeout = (isHdhub && targetUrl.startsWith('https://'))
+    ? Math.min(options.timeout || 4000, 2400)
+    : options.timeout;
+  let result = await singleHttpRequest(targetUrl, { ...options, timeout: primaryTimeout });
+
+  // Unconditional HTTP fallback handles both fast ECONNRESET and slow ISP port-443 blackholes
+  if (!result && targetUrl.startsWith('https://') && isHdhub) {
     const httpFallbackUrl = 'http://' + targetUrl.slice('https://'.length);
-    result = await singleHttpRequest(httpFallbackUrl, { ...options, timeout: Math.min(options.timeout || 4000, 3200) });
+    result = await singleHttpRequest(httpFallbackUrl, { ...options, timeout: Math.min(options.timeout || 5000, 4800) });
+    if (result && host) {
+      _PREFER_HTTP_DOMAINS.set(host, Date.now() + 1800000);
+    }
   }
 
   if (!result && retries > 0) {
-    result = await singleHttpRequest(targetUrl, { ...options, family: 0 });
+    const retryTarget = (isHdhub && host && ((_PREFER_HTTP_DOMAINS.get(host) || 0) > Date.now()) && targetUrl.startsWith('https://'))
+      ? 'http://' + targetUrl.slice('https://'.length)
+      : targetUrl;
+    result = await singleHttpRequest(retryTarget, { ...options, family: 0 });
   }
 
   return result;
@@ -220,6 +252,10 @@ async function httpRequest(targetUrl, options = {}) {
 async function fetchPingData() {
   const cached = cacheGet('ping_data');
   if (cached) return cached;
+  if (_pingInflight) return _pingInflight;
+
+  _pingInflight = (async () => {
+    try {
 
   // Race all ping nodes concurrently with fetch() first for speed, falling back to httpRequest if needed
   const fetchNodePing = async (node) => {
@@ -291,6 +327,11 @@ async function fetchPingData() {
     fb: [],
     message: { message: 'Welcome to HDHub4u Scraper' }
   };
+    } finally {
+      _pingInflight = null;
+    }
+  })();
+  return _pingInflight;
 }
 
 async function getActiveDomain() {
@@ -1000,7 +1041,10 @@ async function getDetails(slugOrUrl, fallbackTitle = '', options = {}) {
   const cacheKey = `details_${itemUrl}`;
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
+  if (_detailsInflight.has(itemUrl)) return _detailsInflight.get(itemUrl);
 
+  const task = (async () => {
+    try {
   const html = options.fast
     ? await fastFetchText(itemUrl, 4000)
     : await httpRequest(itemUrl, { timeout: 11000, retries: 1 });
@@ -1233,6 +1277,12 @@ async function getDetails(slugOrUrl, fallbackTitle = '', options = {}) {
     cacheSet(cacheKey, details);
   }
   return details;
+    } finally {
+      _detailsInflight.delete(itemUrl);
+    }
+  })();
+  _detailsInflight.set(itemUrl, task);
+  return task;
 }
 
 function unpackDeanEdwards(packedJs) {
@@ -1683,19 +1733,27 @@ function decodeGadgetWebToken(token) {
 }
 
 async function fastFetchText(targetUrl, timeoutMs = 3800, extraHeaders = {}) {
+  const isHdhub = /hdhub4u/i.test(targetUrl);
+  let host = '';
+  try { host = new url.URL(targetUrl).hostname.toLowerCase(); } catch { }
+  const preferHttp = isHdhub && host && ((_PREFER_HTTP_DOMAINS.get(host) || 0) > Date.now());
+  const firstUrl = (preferHttp && targetUrl.startsWith('https://'))
+    ? 'http://' + targetUrl.slice('https://'.length)
+    : targetUrl;
+
   if (typeof fetch === 'function') {
     try {
-      const r = await fetch(targetUrl, {
+      const r = await fetch(firstUrl, {
         headers: Object.assign({
           'User-Agent': DEFAULT_HEADERS['User-Agent'],
           'Accept': DEFAULT_HEADERS['Accept']
         }, extraHeaders),
-        signal: AbortSignal.timeout(timeoutMs)
+        signal: AbortSignal.timeout((isHdhub && firstUrl.startsWith('https://')) ? Math.min(timeoutMs, 2200) : timeoutMs)
       });
       if (r.ok) return await r.text();
     } catch { }
   }
-  return await httpRequest(targetUrl, { timeout: Math.min(timeoutMs, 3400), retries: 0, fresh: true, headers: extraHeaders }) || '';
+  return await httpRequest(targetUrl, { timeout: Math.min(timeoutMs, 4200), retries: 0, fresh: true, headers: extraHeaders }) || '';
 }
 
 async function resolveGadgetWebUrl(wrappedUrl, { fast = false } = {}) {
@@ -2085,7 +2143,10 @@ async function getStreams(slugOrUrl, fallbackTitle = '', options = {}) {
   const cacheKey = `streams_${slugOrUrl || fallbackTitle}${parsedEpIdx !== null ? `_ep${parsedEpIdx}` : ''}`;
   const cached = cacheGet(cacheKey);
   if (cached) return cached;
+  if (_streamsInflight.has(cacheKey)) return _streamsInflight.get(cacheKey);
 
+  const task = (async () => {
+    try {
   const details = await getDetails(slugOrUrl, fallbackTitle, { fast: true, skipPosterLookup: true });
   if (!details) {
     return null;
@@ -2465,6 +2526,12 @@ async function getStreams(slugOrUrl, fallbackTitle = '', options = {}) {
     cacheSet(cacheKey, result);
   }
   return result;
+    } finally {
+      _streamsInflight.delete(cacheKey);
+    }
+  })();
+  _streamsInflight.set(cacheKey, task);
+  return task;
 }
 
 module.exports = {

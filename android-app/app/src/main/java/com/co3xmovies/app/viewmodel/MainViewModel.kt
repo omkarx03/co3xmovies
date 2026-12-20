@@ -433,7 +433,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openDetails(movie: MovieItem) {
         detailsJob?.cancel()
         _detailsState.value = DetailsUiState(movie = movie, isLoading = true)
-        apiClient.prewarmStreamsAsync(movie)
 
         detailsJob = viewModelScope.launch {
             try {
@@ -457,8 +456,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
+                // Fetch streams once AFTER details finish so the detail HTML page is never fetched twice
                 if (det.mediaType == "tv" || det.streamPlayers.size > 1) {
-                    val streams = apiClient.getStreams(movie.effectiveSlug(), movie.title)
+                    val streams = apiClient.getStreams(updatedMovie.effectiveSlug(), updatedMovie.title)
                     _detailsState.update {
                         it?.copy(
                             servers = streams?.servers.orEmpty(),
@@ -466,7 +466,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             downloadLinks = streams?.downloadLinks?.ifEmpty { det.downloadLinks } ?: det.downloadLinks
                         )
                     }
+                } else {
+                    apiClient.prewarmStreamsAsync(updatedMovie)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Throwable) {
                 _detailsState.update { it?.copy(isLoading = false, error = e.message ?: "Network error") }
             }
@@ -634,14 +638,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun switchToBackupMirror(): Boolean {
-        val current = _playerState.value ?: return false
-        if (current.backupUrl.isBlank() || current.backupUrl == current.playableUrl) return false
-        _playerState.value = current.copy(
-            playableUrl = current.backupUrl,
-            backupUrl = "",
-            errorMessage = null
-        )
-        return true
+        // Strict single-source playback: do not silently switch to another server.
+        return false
     }
 
     fun closePlayer() {

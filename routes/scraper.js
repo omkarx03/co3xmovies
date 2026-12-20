@@ -563,7 +563,11 @@ router.get('/proxy', async (req, res) => {
     activeFetchCtrl = ctrl;
     let headerTimedOut = false;
     let bodyStallTimer = null;
-    const hdrTimeoutMs = timeoutOverrideMs || ((isPlaylistUrl || /\/range\//i.test(target)) ? 4800 : 4200);
+    const hdrTimeoutMs = timeoutOverrideMs || (
+      process.env.VERCEL
+        ? ((isPlaylistUrl || /\/range\//i.test(target)) ? 4800 : 4200)
+        : ((isPlaylistUrl || /\/range\//i.test(target)) ? 9500 : 9000)
+    );
     const hdrTimer = setTimeout(() => {
       headerTimedOut = true;
       try { ctrl.abort(); } catch { }
@@ -903,12 +907,13 @@ router.get('/proxy', async (req, res) => {
       };
 
       const upstreamCt = (proxyRes.headers['content-type'] || '').toLowerCase();
-      const shouldSniff = proxyRes.statusCode === 200 && !upstreamCt.startsWith('image/') && (
+      const shouldSniff = proxyRes.statusCode === 200 && !isProgressiveMedia && (
         isPlaylistUrl ||
         isLikelyPlaylistUrl(currentTarget) ||
         upstreamCt.includes('mpegurl') ||
         /\/range\//i.test(currentTarget) ||
-        /\.(txt|css|html|js)(\?|$)/i.test(currentTarget)
+        /\.(txt|css|html|js)(\?|$)/i.test(currentTarget) ||
+        (upstreamCt.startsWith('image/') && contentLengthNum < 1536 * 1024)
       );
 
       if (shouldSniff) {

@@ -99,7 +99,8 @@
   // ========================================================================
   const inflightRequests = new Map();
   const responseCache = new Map();
-  const CACHE_TTL_MS = 120 * 1000;
+  const CACHE_TTL_MS = 300 * 1000;
+  const MAX_RESPONSE_CACHE = 150;
 
   async function apiGet(path, { timeout = 14000, signal = null, cacheKey = null } = {}) {
     if (cacheKey && responseCache.has(cacheKey)) {
@@ -131,6 +132,12 @@
           throw new Error(json?.message || json?.error || `HTTP ${res.status}`);
         }
         if (cacheKey && json) {
+          if (responseCache.has(cacheKey)) {
+            responseCache.delete(cacheKey);
+          } else if (responseCache.size >= MAX_RESPONSE_CACHE) {
+            const oldestKey = responseCache.keys().next().value;
+            responseCache.delete(oldestKey);
+          }
           responseCache.set(cacheKey, { ts: Date.now(), data: json });
         }
         return json;
@@ -3119,43 +3126,43 @@
           startFragPrefetch: true,
           capLevelToPlayerSize: true,
           progressive: true,
-          abrEwmaDefaultEstimate: 350000,
+          abrEwmaDefaultEstimate: 300000,
           abrEwmaFastVoD: 4,
           abrEwmaSlowVoD: 12,
-          abrBandWidthFactor: 0.72,
-          abrBandWidthUpFactor: 0.48,
+          abrBandWidthFactor: 0.70,
+          abrBandWidthUpFactor: 0.45,
           abrMaxWithRealBitrate: true,
-          maxBufferLength: 36,
-          maxMaxBufferLength: 90,
-          maxBufferSize: 90 * 1024 * 1024,
+          maxBufferLength: 45,
+          maxMaxBufferLength: 100,
+          maxBufferSize: 80 * 1024 * 1024,
           backBufferLength: 18,
           highBufferWatchdogPeriod: 1.5,
           maxBufferHole: 1.0,
           maxSeekHole: 2.5,
           nudgeOffset: 0.25,
-          nudgeMaxRetry: 12,
+          nudgeMaxRetry: 10,
           fragLoadPolicy: {
             default: {
-              maxTimeToFirstByteMs: 9500,
+              maxTimeToFirstByteMs: 12000,
               maxLoadTimeMs: 45000,
-              timeoutRetry: { maxNumRetry: 2, retryDelayMs: 150, maxRetryDelayMs: 1000 },
-              errorRetry: { maxNumRetry: 2, retryDelayMs: 150, maxRetryDelayMs: 1000 }
+              timeoutRetry: { maxNumRetry: 2, retryDelayMs: 250, maxRetryDelayMs: 1200 },
+              errorRetry: { maxNumRetry: 2, retryDelayMs: 250, maxRetryDelayMs: 1200 }
             }
           },
           manifestLoadPolicy: {
             default: {
-              maxTimeToFirstByteMs: 9500,
-              maxLoadTimeMs: 18000,
+              maxTimeToFirstByteMs: 12000,
+              maxLoadTimeMs: 20000,
               timeoutRetry: { maxNumRetry: 2, retryDelayMs: 250, maxRetryDelayMs: 1200 },
-              errorRetry: { maxNumRetry: 2, retryDelayMs: 250, maxRetryDelayMs: 1200 }
+              errorRetry: { maxNumRetry: 1, retryDelayMs: 250, maxRetryDelayMs: 1000 }
             }
           },
           playlistLoadPolicy: {
             default: {
-              maxTimeToFirstByteMs: 9500,
-              maxLoadTimeMs: 18000,
+              maxTimeToFirstByteMs: 12000,
+              maxLoadTimeMs: 20000,
               timeoutRetry: { maxNumRetry: 2, retryDelayMs: 250, maxRetryDelayMs: 1200 },
-              errorRetry: { maxNumRetry: 2, retryDelayMs: 250, maxRetryDelayMs: 1200 }
+              errorRetry: { maxNumRetry: 1, retryDelayMs: 250, maxRetryDelayMs: 1000 }
             }
           }
         };
@@ -3255,14 +3262,14 @@
             return;
           }
 
-          if (fastFailover && data.type === Hls.ErrorTypes.NETWORK_ERROR && onFailover) {
-            failoverTriggered = true;
-            const curPos = Number.isFinite(video.currentTime) ? video.currentTime : resumeTime;
-            onFailover(curPos);
+          const httpStatus = data.response?.code || 0;
+          if ([400, 401, 403, 404, 410].includes(httpStatus)) {
+            this.cleanupMedia();
+            this.showError(`Stream unavailable (HTTP ${httpStatus}).`, onRetry || (() => this.playUrl(streamUrl)));
             return;
           }
 
-          const maxNetRecoveries = onFailover ? 1 : 2;
+          const maxNetRecoveries = 2;
           if (recovered < maxNetRecoveries && data.type === Hls.ErrorTypes.NETWORK_ERROR) {
             recovered++;
             if (hls.autoLevelEnabled && hls.currentLevel > 0) {
@@ -3272,13 +3279,9 @@
           } else if (recovered < 3 && data.type === Hls.ErrorTypes.MEDIA_ERROR) {
             recovered++;
             hls.recoverMediaError();
-          } else if (onFailover) {
-            failoverTriggered = true;
-            const curPos = Number.isFinite(video.currentTime) ? video.currentTime : resumeTime;
-            onFailover(curPos);
           } else {
             this.cleanupMedia();
-            this.showError('Stream playback failed or timed out.', onRetry || (() => this.playUrl(streamUrl)));
+            this.showError('Stream playback failed or timed out. Tap Retry.', onRetry || (() => this.playUrl(streamUrl)));
           }
         });
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -3392,27 +3395,13 @@
       const badgeLabel = this.isSeries ? (server.name || 'HD Stream') : 'HD';
       const retryFn = () => playFromScraper(this.currentMovie, idx, { forceRefresh: true });
 
-      const startBackupMirror = (atPos) => {
-        if (!failoverUrl) {
-          this.cleanupMedia();
-          this.showError('Stream playback failed or timed out.', retryFn);
-          return;
-        }
-        this.showLoading('Switching to fast backup mirror...');
-        this.playUrl(failoverUrl, {
-          badge: badgeLabel,
-          streamType: 'hls',
-          resumeTime: atPos || resumeTime,
-          onRetry: retryFn
-        });
-      };
-
       const startProxyStream = (atPos) => {
+        // Strict single-source playback: stay on the primary Direct Server without silent server switching
         this.playUrl(proxyUrl, {
           badge: badgeLabel,
           streamType: server.stream_type || '',
           resumeTime: atPos ?? resumeTime,
-          onFailover: failoverUrl ? (p) => startBackupMirror(p) : null,
+          onFailover: null,
           onRetry: retryFn
         });
       };
@@ -3421,13 +3410,13 @@
         this.showResumeChip(resumeTime);
       }
 
-      // Direct progressive Range MP4/MKV streams (e.g., Pixeldrain CORS CDN) play directly without Vercel 4.5MB proxy cap
+      // Direct progressive Range MP4/MKV streams (e.g., Pixeldrain CORS CDN) play directly without proxy overhead
       if (server.stream_type === 'mp4' && /pixeldrain\./i.test(directUrl)) {
         this.playUrl(directUrl, {
           badge: badgeLabel,
           streamType: 'mp4',
           resumeTime,
-          onFailover: (atPos) => startProxyStream(atPos),
+          onFailover: null,
           onRetry: retryFn
         });
         return;

@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -294,17 +295,19 @@ private fun Co3xAppRoot(viewModel: MainViewModel) {
             }
         }
 
-        // Native Media3 Video Player Overlay
+        // Native Media3 Video Player Overlay (keyed by movie so previous player releases cleanly)
         playerState?.let { pState ->
-            PlayerOverlay(
-                state = pState,
-                apiClient = viewModel.apiClient,
-                storage = viewModel.storage,
-                onSelectEpisode = { idx -> viewModel.selectPlayerEpisode(idx) },
-                onSwitchToBackup = { viewModel.switchToBackupMirror() },
-                onRetryStream = { viewModel.watchMovie(pState.movie, pState.activeIdx, forceRefresh = true) },
-                onClose = { viewModel.closePlayer() }
-            )
+            key(pState.movie.normalizedKey()) {
+                PlayerOverlay(
+                    state = pState,
+                    apiClient = viewModel.apiClient,
+                    storage = viewModel.storage,
+                    onSelectEpisode = { idx -> viewModel.selectPlayerEpisode(idx) },
+                    onSwitchToBackup = { viewModel.switchToBackupMirror() },
+                    onRetryStream = { viewModel.watchMovie(pState.movie, pState.activeIdx, forceRefresh = true) },
+                    onClose = { viewModel.closePlayer() }
+                )
+            }
         }
 
         // Toast Banner

@@ -32,6 +32,7 @@ import java.io.IOException
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.URLEncoder
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -61,9 +62,9 @@ class Co3xApiClient(context: Context) {
 
     val apiHttpClient: OkHttpClient = OkHttpClient.Builder()
         .cache(Cache(apiCacheDir, 32L * 1024L * 1024L))
-        .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
         .connectTimeout(7, TimeUnit.SECONDS)
-        .readTimeout(28, TimeUnit.SECONDS)
+        .readTimeout(24, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
         .build()
@@ -75,9 +76,9 @@ class Co3xApiClient(context: Context) {
         .build()
 
     val mediaHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
         .followRedirects(true)
         .addInterceptor { chain ->
             val orig = chain.request()
@@ -228,11 +229,19 @@ class Co3xApiClient(context: Context) {
     }
 
     private data class CachedEntry<T>(val data: T, val ts: Long)
-    private val memCache = ConcurrentHashMap<String, CachedEntry<Any>>()
+    private val memCache: MutableMap<String, CachedEntry<Any>> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, CachedEntry<Any>>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedEntry<Any>>?): Boolean = size > 120
+        }
+    )
     private val inflight = ConcurrentHashMap<String, CompletableDeferred<Any?>>()
-    private val posterCache = ConcurrentHashMap<String, PosterResponse>()
+    private val posterCache: MutableMap<String, PosterResponse> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, PosterResponse>(128, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, PosterResponse>?): Boolean = size > 300
+        }
+    )
 
-    private val ttlMs = 120_000L
+    private val ttlMs = 300_000L
 
     private fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
 

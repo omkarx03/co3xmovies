@@ -1,9 +1,11 @@
 package com.co3xmovies.app.ui.player
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -13,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -76,6 +79,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -95,11 +101,15 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.co3xmovies.app.data.api.Co3xApiClient
@@ -196,8 +206,19 @@ fun PlayerOverlay(
         }
     }
 
+    val isLowRamDevice = remember {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        am?.isLowRamDevice == true
+    }
+
     val trackSelector = remember {
-        DefaultTrackSelector(context).apply {
+        val abrFactory = AdaptiveTrackSelection.Factory(
+            /* minDurationForQualityIncreaseMs = */ 15_000,
+            /* maxDurationForQualityDecreaseMs = */ 12_000,
+            /* minDurationToRetainAfterDiscardMs = */ 20_000,
+            /* bandwidthFraction = */ 0.70f
+        )
+        DefaultTrackSelector(context, abrFactory).apply {
             setParameters(
                 buildUponParameters()
                     .setAllowVideoMixedMimeTypeAdaptiveness(true)
@@ -209,9 +230,36 @@ fun PlayerOverlay(
 
     val exoPlayer = remember {
         val okHttpFactory = OkHttpDataSource.Factory(apiClient.mediaHttpClient)
-        val mediaSourceFactory = DefaultMediaSourceFactory(context).setDataSourceFactory(okHttpFactory)
+        val loadErrorPolicy = object : DefaultLoadErrorHandlingPolicy() {
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val ex = loadErrorInfo.exception
+                if (ex is HttpDataSource.InvalidResponseCodeException) {
+                    val code = ex.responseCode
+                    if (code in listOf(400, 401, 403, 404, 410)) {
+                        return C.TIME_UNSET // Fail fast on invalid/expired URLs
+                    }
+                }
+                if (loadErrorInfo.errorCount > 2) return C.TIME_UNSET
+                return (600L * loadErrorInfo.errorCount).coerceAtMost(2000L)
+            }
+
+            override fun getMinimumLoadableRetryCount(dataType: Int): Int = 2
+        }
+        val mediaSourceFactory = DefaultMediaSourceFactory(context)
+            .setDataSourceFactory(okHttpFactory)
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+
+        val targetBytes = if (isLowRamDevice) 16 * 1024 * 1024 else 32 * 1024 * 1024
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 20_000,
+                /* maxBufferMs = */ 60_000,
+                /* bufferForPlaybackMs = */ 1_200,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_500
+            )
+            .setTargetBufferBytes(targetBytes)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .setBackBuffer(/* backBufferDurationMs = */ 12_000, /* retainBackBufferFromKeyframe = */ true)
             .build()
 
         ExoPlayer.Builder(context)
@@ -278,26 +326,53 @@ fun PlayerOverlay(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (onSwitchToBackup()) {
-                    seekToast = "Switching to fast backup mirror..."
-                } else {
-                    val causeMsg = error.cause?.message?.take(70)?.let { ": $it" }.orEmpty()
-                    playbackError = "Playback failed (${error.errorCodeName}$causeMsg). Tap Retry."
-                    isBuffering = false
+                isBuffering = false
+                val humanMsg = when (val cause = error.cause) {
+                    is HttpDataSource.InvalidResponseCodeException ->
+                        "Stream unavailable (HTTP ${cause.responseCode}). Tap Retry."
+                    is java.net.UnknownHostException, is java.net.ConnectException ->
+                        "Network connection lost. Check your internet and tap Retry."
+                    is java.net.SocketTimeoutException ->
+                        "Connection timed out on slow network. Tap Retry."
+                    else -> when (error.errorCode) {
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ->
+                            "Network error while loading stream. Tap Retry."
+                        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+                            "Stream connection timed out. Tap Retry."
+                        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                        PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ->
+                            "Invalid stream format. Tap Retry."
+                        else -> {
+                            val detail = cause?.message?.take(60)?.let { ": $it" }.orEmpty()
+                            "Playback failed (${error.errorCodeName}$detail). Tap Retry."
+                        }
+                    }
                 }
+                playbackError = humanMsg
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
-            storage.saveProgress(state.movie, state.activeIdx, exoPlayer.currentPosition, exoPlayer.duration)
+            try {
+                storage.saveProgress(state.movie, state.activeIdx, exoPlayer.currentPosition, exoPlayer.duration)
+            } catch (_: Throwable) {
+            }
             exoPlayer.removeListener(listener)
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
             exoPlayer.release()
         }
     }
 
-    // Load new stream URL cleanly whenever state.playableUrl or activeIdx changes
+    var lastLoadedUri by remember { mutableStateOf("") }
+
+    // Load new stream URL cleanly without unnecessary reloads when URI is unchanged
     LaunchedEffect(state.playableUrl, state.activeIdx) {
         if (state.playableUrl.isNotBlank()) {
+            if (lastLoadedUri == state.playableUrl && playbackError == null && exoPlayer.playbackState != Player.STATE_IDLE) {
+                return@LaunchedEffect
+            }
+            lastLoadedUri = state.playableUrl
             playbackError = null
             isBuffering = true
             val currentSrv = state.servers.getOrNull(state.activeIdx)
@@ -312,6 +387,7 @@ fun PlayerOverlay(
             ) {
                 mediaBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
             }
+            exoPlayer.stop()
             exoPlayer.setMediaItem(mediaBuilder.build())
             exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
             exoPlayer.prepare()
@@ -321,13 +397,18 @@ fun PlayerOverlay(
             }
             exoPlayer.playWhenReady = true
         } else {
+            lastLoadedUri = ""
             exoPlayer.stop()
+            exoPlayer.clearMediaItems()
         }
     }
 
-    // Progress polling & periodic playback resume persistence
+    // Progress polling, periodic resume persistence, and 20s buffering stall watchdog
     LaunchedEffect(exoPlayer, state.activeIdx) {
         var saveCounter = 0
+        var stallSeconds = 0
+        var prevPos = -1L
+        var prevBuf = -1L
         while (true) {
             positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
@@ -336,6 +417,23 @@ fun PlayerOverlay(
             if (saveCounter % 5 == 0 && exoPlayer.isPlaying) {
                 storage.saveProgress(state.movie, state.activeIdx, positionMs, durationMs)
             }
+            if (isBuffering && state.playableUrl.isNotBlank() && playbackError == null && state.errorMessage == null && exoPlayer.playWhenReady) {
+                if (positionMs == prevPos && bufferedMs <= prevBuf) {
+                    stallSeconds++
+                    if (stallSeconds >= 20) {
+                        isBuffering = false
+                        playbackError = "Stream stalled or connection is too slow. Tap Retry."
+                        exoPlayer.stop()
+                        stallSeconds = 0
+                    }
+                } else {
+                    stallSeconds = 0
+                }
+            } else {
+                stallSeconds = 0
+            }
+            prevPos = positionMs
+            prevBuf = bufferedMs
             delay(1000L)
         }
     }
@@ -408,6 +506,39 @@ fun PlayerOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusable()
+            .onKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onKeyEvent false
+                when (keyEvent.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                        if (!isLocked) {
+                            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            controlsVisible = true
+                            interactionTick++
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> { exoPlayer.play(); true }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE -> { exoPlayer.pause(); true }
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        if (!isLocked) {
+                            skipBy(-10_000L)
+                            controlsVisible = true
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        if (!isLocked) {
+                            skipBy(10_000L)
+                            controlsVisible = true
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
     ) {
         // Video Surface
         AndroidView(

@@ -27,9 +27,11 @@ import java.io.IOException
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -45,15 +47,15 @@ class DirectCo3xEngine(
 ) {
     private val gson = Gson()
     private val jsonClient: OkHttpClient = baseHttpClient.newBuilder()
-        .connectTimeout(9, TimeUnit.SECONDS)
-        .readTimeout(14, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
 
     private val fastClient: OkHttpClient = baseHttpClient.newBuilder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -63,12 +65,25 @@ class DirectCo3xEngine(
     @Volatile
     private var domainExpiresAt: Long = 0L
 
+    private val preferHttpHosts = ConcurrentHashMap<String, Long>()
+
     private data class CachedPing(val json: JsonObject, val ts: Long)
     @Volatile
     private var pingCache: CachedPing? = null
+    private val pingInflight = AtomicReference<CompletableDeferred<JsonObject?>?>(null)
 
-    private val detailsCache = ConcurrentHashMap<String, Pair<MovieDetails, Long>>()
-    private val streamsCache = ConcurrentHashMap<String, Pair<StreamsResponse, Long>>()
+    private val detailsCache: MutableMap<String, Pair<MovieDetails, Long>> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Pair<MovieDetails, Long>>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<MovieDetails, Long>>?): Boolean = size > 60
+        }
+    )
+    private val streamsCache: MutableMap<String, Pair<StreamsResponse, Long>> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, Pair<StreamsResponse, Long>>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<StreamsResponse, Long>>?): Boolean = size > 60
+        }
+    )
+    private val detailsInflight = ConcurrentHashMap<String, CompletableDeferred<MovieDetails?>>()
+    private val streamsInflight = ConcurrentHashMap<String, CompletableDeferred<StreamsResponse?>>()
 
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
@@ -80,14 +95,14 @@ class DirectCo3xEngine(
         fast: Boolean = false
     ): Pair<String, String>? {
         val client = if (fast) fastClient else jsonClient
-        fun attempt(target: String): Pair<String, String>? {
+        fun attempt(target: String, customClient: OkHttpClient = client): Pair<String, String>? {
             return try {
                 val rb = Request.Builder().url(target)
                     .header("User-Agent", LocalStreamProxy.CHROME_UA)
                     .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                     .header("Accept-Language", "en-US,en;q=0.9")
                 headers.forEach { (k, v) -> rb.header(k, v) }
-                client.newCall(rb.build()).execute().use { res ->
+                customClient.newCall(rb.build()).execute().use { res ->
                     if (!res.isSuccessful) return null
                     val body = res.body?.string().orEmpty()
                     if (body.isBlank()) null else body to res.request.url.toString()
@@ -97,10 +112,38 @@ class DirectCo3xEngine(
             }
         }
 
-        val t0 = System.currentTimeMillis()
-        attempt(url)?.let { return it }
-        if (url.startsWith("https://", true) && url.contains("hdhub4u", true) && (System.currentTimeMillis() - t0) < 2800L) {
-            attempt("http://" + url.substring("https://".length))?.let { return it }
+        val host = try { URI(url).host?.lowercase().orEmpty() } catch (_: Throwable) { "" }
+        val isHdhub = url.contains("hdhub4u", true)
+        val prefersHttp = isHdhub && host.isNotBlank() &&
+            ((preferHttpHosts[host] ?: 0L) > System.currentTimeMillis())
+
+        if (prefersHttp && url.startsWith("https://", true)) {
+            val httpUrl = "http://" + url.substring("https://".length)
+            attempt(httpUrl)?.let { return it }
+            // Reset preference if HTTP failed
+            preferHttpHosts.remove(host)
+        }
+
+        // Tight HTTPS probe on HDHub4u domains so ISP port-443 blackholes never stall for 9 seconds
+        val primaryClient = if (isHdhub && url.startsWith("https://", true)) {
+            fastClient.newBuilder()
+                .connectTimeout(2200, TimeUnit.MILLISECONDS)
+                .readTimeout(4500, TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            client
+        }
+        attempt(url, primaryClient)?.let { return it }
+
+        // Unconditional HTTP fallback (handles both fast ECONNRESET and slow Jio port-443 blackholes)
+        if (url.startsWith("https://", true) && isHdhub) {
+            val httpUrl = "http://" + url.substring("https://".length)
+            attempt(httpUrl)?.let {
+                if (host.isNotBlank()) {
+                    preferHttpHosts[host] = System.currentTimeMillis() + 1_800_000L
+                }
+                return it
+            }
         }
         return null
     }
@@ -157,50 +200,65 @@ class DirectCo3xEngine(
             return@withContext cached.json
         }
 
-        val winner = CompletableDeferred<JsonObject?>()
-        var fallbackInfo: JsonObject? = null
-        val remaining = AtomicInteger(API_PING_NODES.size)
+        // Single-flight deduplication: prevents 6 cold-start catalog calls from firing 18 ping requests
+        val myDeferred = CompletableDeferred<JsonObject?>()
+        val existing = pingInflight.compareAndSet(null, myDeferred)
+        if (!existing) {
+            return@withContext pingInflight.get()?.await()
+        }
 
-        coroutineScope {
-            for (node in API_PING_NODES) {
-                launch {
-                    val obj = fetchJson("$node/ping", fast = true)
-                    if (obj != null && obj.has("info")) {
-                        val trSize = obj.getAsJsonArray("tr")?.size() ?: 0
-                        val fbSize = obj.getAsJsonArray("fb")?.size() ?: 0
-                        if (trSize > 0 && fbSize > 0) {
-                            winner.complete(obj)
-                            return@launch
+        try {
+            val winner = CompletableDeferred<JsonObject?>()
+            var fallbackInfo: JsonObject? = null
+            val remaining = AtomicInteger(API_PING_NODES.size)
+
+            coroutineScope {
+                for (node in API_PING_NODES) {
+                    launch {
+                        val obj = fetchJson("$node/ping", fast = true)
+                        if (obj != null && obj.has("info")) {
+                            val trSize = obj.getAsJsonArray("tr")?.size() ?: 0
+                            val fbSize = obj.getAsJsonArray("fb")?.size() ?: 0
+                            if (trSize > 0 && fbSize > 0) {
+                                winner.complete(obj)
+                                return@launch
+                            }
+                            if (fallbackInfo == null) fallbackInfo = obj
                         }
-                        if (fallbackInfo == null) fallbackInfo = obj
-                    }
-                    if (remaining.decrementAndGet() <= 0) {
-                        winner.complete(fallbackInfo)
+                        if (remaining.decrementAndGet() <= 0) {
+                            winner.complete(fallbackInfo)
+                        }
                     }
                 }
             }
-        }
 
-        val data = winner.await()
-        if (data != null && data.has("info")) {
-            try {
-                val c = data.getAsJsonObject("info")?.get("c")?.asString.orEmpty()
-                if (c.isNotBlank()) {
-                    val decoded = String(Base64.decode(c, Base64.DEFAULT), Charsets.UTF_8).trim().trimEnd('/')
-                    if (decoded.startsWith("http")) {
-                        activeDomain = decoded
-                        domainExpiresAt = System.currentTimeMillis() + 900_000L
+            val data = winner.await()
+            if (data != null && data.has("info")) {
+                try {
+                    val c = data.getAsJsonObject("info")?.get("c")?.asString.orEmpty()
+                    if (c.isNotBlank()) {
+                        val decoded = String(Base64.decode(c, Base64.DEFAULT), Charsets.UTF_8).trim().trimEnd('/')
+                        if (decoded.startsWith("http")) {
+                            activeDomain = decoded
+                            domainExpiresAt = System.currentTimeMillis() + 900_000L
+                        }
                     }
+                } catch (_: Throwable) {
                 }
-            } catch (_: Throwable) {
+                val trSize = data.getAsJsonArray("tr")?.size() ?: 0
+                val fbSize = data.getAsJsonArray("fb")?.size() ?: 0
+                if (trSize > 0 && fbSize > 0) {
+                    pingCache = CachedPing(data, System.currentTimeMillis())
+                }
             }
-            val trSize = data.getAsJsonArray("tr")?.size() ?: 0
-            val fbSize = data.getAsJsonArray("fb")?.size() ?: 0
-            if (trSize > 0 && fbSize > 0) {
-                pingCache = CachedPing(data, System.currentTimeMillis())
-            }
+            myDeferred.complete(data)
+            data
+        } catch (t: Throwable) {
+            myDeferred.complete(null)
+            null
+        } finally {
+            pingInflight.compareAndSet(myDeferred, null)
         }
-        data
     }
 
     private suspend fun getActiveDomain(): String {
@@ -416,11 +474,19 @@ class DirectCo3xEngine(
 
         val itemUrl = norm.second
         val cached = detailsCache[itemUrl]
-        if (cached != null && (System.currentTimeMillis() - cached.second) < 300_000L) {
+        if (cached != null && (System.currentTimeMillis() - cached.second) < 600_000L) {
             return@withContext cached.first
         }
 
-        val fetched = fetchText(itemUrl, fast = fast)
+        // Single-flight deduplication prevents duplicate 390KB HTML fetches
+        val myDeferred = CompletableDeferred<MovieDetails?>()
+        val raced = detailsInflight.putIfAbsent(itemUrl, myDeferred)
+        if (raced != null) {
+            return@withContext raced.await()
+        }
+
+        try {
+            val fetched = fetchText(itemUrl, fast = fast)
         if (fetched == null) {
             if (!retried) {
                 val q = fallbackTitle.ifBlank {
@@ -431,10 +497,13 @@ class DirectCo3xEngine(
                     val topUrl = matches.firstOrNull()?.effectiveSlug().orEmpty()
                     val topNorm = normalizeDetailTarget(topUrl, dom).second
                     if (topUrl.isNotBlank() && !topUrl.startsWith("search:") && topNorm.isNotBlank() && topNorm != itemUrl) {
-                        return@withContext getDetails(topUrl, fallbackTitle, fast = fast, retried = true)
+                        val retriedDet = getDetails(topUrl, fallbackTitle, fast = fast, retried = true)
+                        myDeferred.complete(retriedDet)
+                        return@withContext retriedDet
                     }
                 }
             }
+            myDeferred.complete(null)
             return@withContext null
         }
 
@@ -588,7 +657,14 @@ class DirectCo3xEngine(
             downloadLinks = downloadLinks
         )
         detailsCache[itemUrl] = details to System.currentTimeMillis()
+        myDeferred.complete(details)
         details
+        } catch (t: Throwable) {
+            myDeferred.complete(null)
+            null
+        } finally {
+            detailsInflight.remove(itemUrl, myDeferred)
+        }
     }
 
     private data class ResolvedStream(
@@ -609,12 +685,23 @@ class DirectCo3xEngine(
         val cacheKey = "${slugOrUrl.ifBlank { fallbackTitle }.lowercase()}${if (epIdx != null && epIdx >= 0) "_ep$epIdx" else ""}"
         if (!forceRefresh) {
             val cached = streamsCache[cacheKey]
-            if (cached != null && (System.currentTimeMillis() - cached.second) < 180_000L) {
+            if (cached != null && (System.currentTimeMillis() - cached.second) < 600_000L) {
                 return@withContext cached.first
             }
+            streamsInflight[cacheKey]?.let { return@withContext it.await() }
         }
 
-        val details = getDetails(slugOrUrl, fallbackTitle, fast = true) ?: return@withContext null
+        val myDeferred = CompletableDeferred<StreamsResponse?>()
+        if (!forceRefresh) {
+            val raced = streamsInflight.putIfAbsent(cacheKey, myDeferred)
+            if (raced != null) return@withContext raced.await()
+        }
+
+        try {
+        val details = getDetails(slugOrUrl, fallbackTitle, fast = true) ?: run {
+            myDeferred.complete(null)
+            return@withContext null
+        }
         val dom = getActiveDomain()
         val players = details.streamPlayers
         val isSeries = details.mediaType.equals("tv", true)
@@ -660,27 +747,39 @@ class DirectCo3xEngine(
                 }
             }
         } else {
-            val resolvedList = coroutineScope {
-                orderedPlayers.take(4).mapIndexed { idx, p ->
-                    async {
-                        val r = resolvePlayerStream(p.embedUrl, p.fileUrl, dom)
-                        if (r != null && r.m3u8.isNotBlank()) idx to toStreamServer(p, idx, false, r) else null
+            // Early-exit race: return the first healthy verified Direct stream immediately
+            // without blocking on slower or dead player hosts.
+            val candidates = orderedPlayers.take(4)
+            if (candidates.isNotEmpty()) {
+                val winner = CompletableDeferred<StreamServer?>()
+                val remaining = AtomicInteger(candidates.size)
+                coroutineScope {
+                    candidates.forEachIndexed { idx, p ->
+                        launch {
+                            try {
+                                val r = resolvePlayerStream(p.embedUrl, p.fileUrl, dom)
+                                if (r != null && r.m3u8.isNotBlank()) {
+                                    val srv = toStreamServer(p, idx, false, r)
+                                    if (verifyPlayableCandidate(srv)) {
+                                        winner.complete(srv)
+                                        return@launch
+                                    }
+                                }
+                            } catch (_: Throwable) {
+                            }
+                            if (remaining.decrementAndGet() <= 0) {
+                                winner.complete(null)
+                            }
+                        }
                     }
-                }.awaitAll().filterNotNull()
-            }
-            for ((_, srv) in resolvedList) {
-                if (verifyPlayableCandidate(srv)) {
-                    servers.add(srv)
                 }
-            }
-            if (servers.isEmpty()) {
-                resolvedList.forEach { servers.add(it.second) }
+                winner.await()?.let { servers.add(it) }
             }
             if (servers.isEmpty()) {
                 resolveHubcloudFallback(details.downloadLinks)?.let { hc ->
                     servers.add(
                         StreamServer(
-                            name = hc.nameOverride.ifBlank { "HubCloud Direct" },
+                            name = hc.nameOverride.ifBlank { "CO3XMOVIES Direct" },
                             directM3u8 = hc.m3u8,
                             proxyM3u8 = hc.m3u8,
                             referer = hc.referer,
@@ -692,9 +791,6 @@ class DirectCo3xEngine(
         }
 
         val firstPlayable = servers.firstOrNull { it.directM3u8.isNotBlank() }
-        val backupProxy = firstPlayable?.backupProxyM3u8.orEmpty().ifBlank {
-            servers.drop(1).firstOrNull { it.directM3u8.isNotBlank() }?.proxyM3u8.orEmpty()
-        }
 
         val resp = StreamsResponse(
             status = "success",
@@ -706,15 +802,22 @@ class DirectCo3xEngine(
             backdrop = details.backdrop,
             primaryM3u8 = firstPlayable?.directM3u8.orEmpty(),
             primaryProxyM3u8 = firstPlayable?.proxyM3u8.orEmpty(),
-            backupProxyM3u8 = backupProxy,
+            backupProxyM3u8 = "",
             primaryReferer = firstPlayable?.referer.orEmpty(),
-            servers = servers,
+            servers = if (isSeries) servers else listOfNotNull(firstPlayable),
             downloadLinks = details.downloadLinks
         )
         if (firstPlayable != null) {
             streamsCache[cacheKey] = resp to System.currentTimeMillis()
         }
+        myDeferred.complete(resp)
         resp
+        } catch (t: Throwable) {
+            myDeferred.complete(null)
+            null
+        } finally {
+            streamsInflight.remove(cacheKey, myDeferred)
+        }
     }
 
     private fun toStreamServer(p: StreamPlayer, idx: Int, isSeries: Boolean, res: ResolvedStream): StreamServer {

@@ -1,5 +1,6 @@
 package com.co3xmovies.app.data.direct
 
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedInputStream
@@ -12,7 +13,7 @@ import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Collections
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -26,8 +27,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LocalStreamProxy(baseMediaClient: OkHttpClient) {
 
     private val proxyClient: OkHttpClient = baseMediaClient.newBuilder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -43,7 +45,11 @@ class LocalStreamProxy(baseMediaClient: OkHttpClient) {
     }
 
     private data class CachedPlaylist(val body: ByteArray, val ts: Long)
-    private val playlistCache = ConcurrentHashMap<String, CachedPlaylist>()
+    private val playlistCache: MutableMap<String, CachedPlaylist> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, CachedPlaylist>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedPlaylist>?): Boolean = size > 80
+        }
+    )
 
     fun ensureStarted(): Int {
         if (started.get() && port > 0) return port
@@ -83,8 +89,9 @@ class LocalStreamProxy(baseMediaClient: OkHttpClient) {
 
     private fun handleClient(socket: Socket) {
         socket.use { s ->
-            val input = BufferedInputStream(s.getInputStream())
-            val output = BufferedOutputStream(s.getOutputStream())
+            val input = BufferedInputStream(s.getInputStream(), 16 * 1024)
+            val output = BufferedOutputStream(s.getOutputStream(), 64 * 1024)
+            var headersWritten = false
             try {
                 val requestLine = readHeaderLine(input) ?: return
                 val parts = requestLine.split(' ')
@@ -210,19 +217,46 @@ class LocalStreamProxy(baseMediaClient: OkHttpClient) {
 
                         val peekStr = if (peekTotal > 0) String(peekBuf, 0, peekTotal, Charsets.UTF_8) else ""
                         if (peekStr.trimStart().startsWith("#EXTM3U") || peekStr.contains("#EXT-X-")) {
-                            val fullText = rawStream.readBytes().toString(Charsets.UTF_8)
-                            val rewritten = rewriteM3u8(fullText, finalUrl, ref)
-                            val rewrittenBytes = rewritten.toByteArray(Charsets.UTF_8)
-                            if (playlistCache.size > 80) playlistCache.clear()
-                            playlistCache[target] = CachedPlaylist(rewrittenBytes, System.currentTimeMillis())
-                            writeSimpleResponse(
-                                output,
-                                200,
-                                "OK",
-                                "application/vnd.apple.mpegurl; charset=utf-8",
-                                rewrittenBytes,
-                                extraHeaders = mapOf("Accept-Ranges" to "bytes")
-                            )
+                            val baos = ByteArrayOutputStream(8192)
+                            val chunk = ByteArray(16 * 1024)
+                            var totalRead = 0
+                            var exceededCap = false
+                            while (true) {
+                                val r = rawStream.read(chunk)
+                                if (r <= 0) break
+                                totalRead += r
+                                if (totalRead > MAX_PLAYLIST_BYTES) {
+                                    exceededCap = true
+                                    break
+                                }
+                                baos.write(chunk, 0, r)
+                            }
+                            if (!exceededCap) {
+                                val fullText = baos.toString(Charsets.UTF_8.name())
+                                val rewritten = rewriteM3u8(fullText, finalUrl, ref)
+                                val rewrittenBytes = rewritten.toByteArray(Charsets.UTF_8)
+                                playlistCache[target] = CachedPlaylist(rewrittenBytes, System.currentTimeMillis())
+                                headersWritten = true
+                                writeSimpleResponse(
+                                    output,
+                                    200,
+                                    "OK",
+                                    "application/vnd.apple.mpegurl; charset=utf-8",
+                                    rewrittenBytes,
+                                    extraHeaders = mapOf("Accept-Ranges" to "bytes")
+                                )
+                                return
+                            }
+                            // Oversized response: stream already-read prefix + remainder directly without OOM
+                            val mime = if (upCtLower.isBlank() || upCtLower == "application/octet-stream") {
+                                guessMediaMime(finalUrl)
+                            } else {
+                                upCt
+                            }
+                            headersWritten = true
+                            val prefix = baos.toByteArray()
+                            val combined = java.io.SequenceInputStream(java.io.ByteArrayInputStream(prefix), rawStream)
+                            streamHeadersAndBody(output, statusCode, statusMsg, mime, upLen, upRes, combined)
                             return
                         }
 
@@ -232,15 +266,26 @@ class LocalStreamProxy(baseMediaClient: OkHttpClient) {
                         } else {
                             upCt
                         }
+                        headersWritten = true
                         streamHeadersAndBody(output, statusCode, statusMsg, mime, upLen, upRes, rawStream)
                         return
                     }
 
                     val mime = if (upCtLower.isBlank()) guessMediaMime(finalUrl) else upCt
+                    headersWritten = true
                     streamHeadersAndBody(output, statusCode, statusMsg, mime, upLen, upRes, body.byteStream())
                 }
-            } catch (_: Throwable) {
-                // Ignore client disconnect or abort
+            } catch (t: Throwable) {
+                if (!headersWritten) {
+                    try {
+                        val isTimeout = t is java.net.SocketTimeoutException
+                        val code = if (isTimeout) 504 else 502
+                        val msg = if (isTimeout) "Gateway Timeout" else "Bad Gateway"
+                        val bodyBytes = (t.message ?: msg).take(120).toByteArray(Charsets.UTF_8)
+                        writeSimpleResponse(output, code, msg, "text/plain; charset=utf-8", bodyBytes)
+                    } catch (_: Throwable) {
+                    }
+                }
             }
         }
     }
@@ -267,7 +312,7 @@ class LocalStreamProxy(baseMediaClient: OkHttpClient) {
         output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
         output.flush()
 
-        val buf = ByteArray(16 * 1024)
+        val buf = ByteArray(64 * 1024)
         while (true) {
             val n = rawStream.read(buf)
             if (n <= 0) break
@@ -382,6 +427,7 @@ class LocalStreamProxy(baseMediaClient: OkHttpClient) {
     companion object {
         const val CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        private const val MAX_PLAYLIST_BYTES = 2 * 1024 * 1024
 
         private val PROGRESSIVE_REGEX = Regex("\\.(mp4|mkv|webm|mov)(\\?|$)", RegexOption.IGNORE_CASE)
         private val TEXT_EXT_REGEX = Regex("\\.(txt|css|html|js)(\\?|$)", RegexOption.IGNORE_CASE)
