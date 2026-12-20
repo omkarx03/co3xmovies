@@ -189,7 +189,8 @@ private fun Co3xAppRoot(viewModel: MainViewModel) {
                             onToggleWatchlist = toggleWatchlistWithToast,
                             onSeeAllMovies = { cat -> viewModel.selectTab(MainTab.MOVIES, cat) },
                             onSelectWorldCat = { viewModel.selectWorldwideCategory(it) },
-                            onChangeServer = { showServerDialog = true }
+                            onChangeServer = { showServerDialog = true },
+                            onAutoDiscover = { viewModel.autoDiscoverServer() }
                         )
                     }
 
@@ -358,6 +359,10 @@ private fun Co3xAppRoot(viewModel: MainViewModel) {
                 currentUrl = serverBaseUrl,
                 defaultLanUrl = viewModel.apiClient.defaultLanUrl(),
                 onDismiss = { showServerDialog = false },
+                onAutoDiscover = {
+                    showServerDialog = false
+                    viewModel.autoDiscoverServer()
+                },
                 onSave = { newUrl ->
                     showServerDialog = false
                     viewModel.updateServerBaseUrl(newUrl)
@@ -372,6 +377,7 @@ private fun ServerSettingsDialog(
     currentUrl: String,
     defaultLanUrl: String,
     onDismiss: () -> Unit,
+    onAutoDiscover: () -> Unit,
     onSave: (String) -> Unit
 ) {
     var draft by remember(currentUrl) { mutableStateOf(currentUrl) }
@@ -403,16 +409,16 @@ private fun ServerSettingsDialog(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = { draft = defaultLanUrl },
-                        border = BorderStroke(1.dp, Co3xGold.copy(alpha = 0.6f))
+                        onClick = onAutoDiscover,
+                        border = BorderStroke(1.dp, Co3xGold)
                     ) {
-                        Text("PC Wi-Fi", color = Co3xGold, fontSize = 12.sp)
+                        Text("Auto-Find PC", color = Co3xGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     OutlinedButton(
-                        onClick = { draft = "https://co3xmovies.vercel.app" },
+                        onClick = { draft = defaultLanUrl },
                         border = BorderStroke(1.dp, Co3xBorderSubtle)
                     ) {
-                        Text("Vercel", color = Co3xTextPrimary, fontSize = 12.sp)
+                        Text("PC Wi-Fi", color = Co3xTextPrimary, fontSize = 12.sp)
                     }
                 }
             }

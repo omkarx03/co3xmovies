@@ -93,7 +93,8 @@ fun HomeScreen(
     onToggleWatchlist: (MovieItem) -> Unit,
     onSeeAllMovies: (String) -> Unit,
     onSelectWorldCat: (String) -> Unit,
-    onChangeServer: () -> Unit = {}
+    onChangeServer: () -> Unit = {},
+    onAutoDiscover: () -> Unit = {}
 ) {
     if (state.isLoading && state.featured.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -116,12 +117,23 @@ fun HomeScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(state.error, color = Co3xTextMuted, fontSize = 13.sp)
                 Spacer(modifier = Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = onRetry,
-                        colors = ButtonDefaults.buttonColors(containerColor = Co3xGold, contentColor = Co3xBlack)
-                    ) {
-                        Text("Retry", fontWeight = FontWeight.Bold)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = onRetry,
+                            colors = ButtonDefaults.buttonColors(containerColor = Co3xGold, contentColor = Co3xBlack)
+                        ) {
+                            Text("Retry", fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = onAutoDiscover,
+                            border = BorderStroke(1.dp, Co3xGold.copy(alpha = 0.7f))
+                        ) {
+                            Text("Auto-Find PC", color = Co3xGold, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                     OutlinedButton(
                         onClick = onChangeServer,

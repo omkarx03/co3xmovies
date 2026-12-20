@@ -154,6 +154,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Server set to $updated")
     }
 
+    fun autoDiscoverServer() {
+        viewModelScope.launch {
+            _homeState.update { it.copy(isLoading = true, error = null) }
+            showToast("Scanning Wi-Fi for CO3XMOVIES PC server...")
+            val found = apiClient.discoverLanServer()
+            if (found != null) {
+                _serverBaseUrl.value = found
+                _isServerOnline.value = true
+                showToast("Connected to $found")
+                loadHome(allowAutoDiscover = false)
+            } else {
+                _isServerOnline.value = false
+                _homeState.update {
+                    it.copy(
+                        isLoading = false,
+                        error = "No CO3XMOVIES server found on Wi-Fi. Make sure PC server is running on port 3000."
+                    )
+                }
+            }
+        }
+    }
+
     private fun checkServerPing() {
         viewModelScope.launch {
             _isServerOnline.value = apiClient.ping()
@@ -199,10 +221,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadHome() {
+    fun loadHome(allowAutoDiscover: Boolean = true) {
         viewModelScope.launch {
             _homeState.update { it.copy(isLoading = true, error = null) }
             try {
+                if (allowAutoDiscover && apiClient.isLocalLanUrl() && !apiClient.probeHealth(apiClient.baseUrl, timeoutMs = 2000L)) {
+                    val discovered = apiClient.discoverLanServer()
+                    if (discovered != null) {
+                        _serverBaseUrl.value = discovered
+                        showToast("Auto-connected to $discovered")
+                    }
+                }
+
                 val bundle = coroutineScope {
                     val featDef = async { apiClient.getFeatured(24) }
                     val trendDef = async { apiClient.getTrending(24) }
@@ -246,6 +276,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Throwable) {
+                if (allowAutoDiscover && apiClient.isLocalLanUrl()) {
+                    val discovered = apiClient.discoverLanServer()
+                    if (discovered != null && discovered != apiClient.baseUrl) {
+                        _serverBaseUrl.value = discovered
+                        loadHome(allowAutoDiscover = false)
+                        return@launch
+                    }
+                }
                 _isServerOnline.value = false
                 _homeState.update {
                     it.copy(

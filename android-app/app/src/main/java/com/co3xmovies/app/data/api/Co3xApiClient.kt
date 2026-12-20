@@ -16,6 +16,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Cache
 import okhttp3.ConnectionPool
@@ -23,9 +27,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class Co3xApiClient(context: Context) {
 
@@ -45,9 +52,15 @@ class Co3xApiClient(context: Context) {
     val apiHttpClient: OkHttpClient = OkHttpClient.Builder()
         .cache(Cache(apiCacheDir, 32L * 1024L * 1024L))
         .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(28, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val probeHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(750, TimeUnit.MILLISECONDS)
+        .readTimeout(1200, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .build()
 
@@ -93,6 +106,101 @@ class Co3xApiClient(context: Context) {
             s = "http://$s"
         }
         return s.trimEnd('/')
+    }
+
+    fun isLocalLanUrl(url: String = baseUrl): Boolean {
+        return url.startsWith("http://", ignoreCase = true)
+    }
+
+    suspend fun probeHealth(candidateBaseUrl: String, timeoutMs: Long = 1500L): Boolean = withContext(Dispatchers.IO) {
+        val clean = normalizeBaseUrl(candidateBaseUrl)
+        val client = if (timeoutMs <= 1200L) {
+            probeHttpClient
+        } else {
+            probeHttpClient.newBuilder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .build()
+        }
+        try {
+            val req = Request.Builder()
+                .url("$clean/api/health")
+                .header("Accept", "application/json")
+                .build()
+            client.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@withContext false
+                val body = res.body?.string().orEmpty()
+                body.contains("CineStream", ignoreCase = true) || body.contains("\"online\"")
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun collectLocalSubnetPrefixes(): List<Pair<String, Int>> {
+        val out = LinkedHashMap<String, Int>()
+        val ignoredIface = Regex("^(rmnet|ccmni|pdp|ppp|tun|tap|v4-|dummy|lo)", RegexOption.IGNORE_CASE)
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                val name = iface.name.orEmpty()
+                if (!iface.isUp || iface.isLoopback || ignoredIface.containsMatchIn(name)) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        val parts = ip.split('.')
+                        if (parts.size == 4) {
+                            val prefix = "${parts[0]}.${parts[1]}.${parts[2]}"
+                            val lastOctet = parts[3].toIntOrNull() ?: -1
+                            out.putIfAbsent(prefix, lastOctet)
+                        }
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return out.entries.map { it.key to it.value }
+    }
+
+    suspend fun discoverLanServer(): String? = withContext(Dispatchers.IO) {
+        val directCandidates = listOf(baseUrl, defaultLanUrl(), "http://10.0.2.2:3000")
+            .map { normalizeBaseUrl(it) }
+            .distinct()
+
+        for (candidate in directCandidates) {
+            if (isLocalLanUrl(candidate) && probeHealth(candidate, timeoutMs = 1300L)) {
+                return@withContext updateBaseUrl(candidate)
+            }
+        }
+
+        val subnets = collectLocalSubnetPrefixes()
+        if (subnets.isEmpty()) return@withContext null
+
+        val found = AtomicReference<String?>(null)
+        val sem = Semaphore(48)
+        coroutineScope {
+            for ((prefix, selfOctet) in subnets) {
+                val octets = (1..254).filter { it != selfOctet }
+                for (host in octets) {
+                    if (found.get() != null) break
+                    launch {
+                        sem.withPermit {
+                            if (found.get() != null) return@withPermit
+                            val candidate = "http://$prefix.$host:3000"
+                            if (probeHealth(candidate, timeoutMs = 950L)) {
+                                found.compareAndSet(null, candidate)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val matched = found.get() ?: return@withContext null
+        updateBaseUrl(matched)
     }
 
     private data class CachedEntry<T>(val data: T, val ts: Long)
